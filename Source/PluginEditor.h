@@ -1,0 +1,88 @@
+#pragma once
+
+#include <JuceHeader.h>
+#include <array>
+#include <functional>
+#include "AncientUI.h"
+#include "PluginProcessor.h"
+
+// One pad: shows its MIDI note and sample name, flashes when hit,
+// and accepts clicks and file drops.
+class SamplePad : public juce::Component,
+                  public juce::FileDragAndDropTarget
+{
+public:
+    explicit SamplePad (int slotIndex);
+
+    void setInfo (const juce::String& noteName, const juce::String& fileName, bool selected);
+    void setFlash (float amount);
+
+    std::function<void (int)> onClicked;
+    std::function<void (int, const juce::File&)> onFileDropped;
+
+    void paint (juce::Graphics&) override;
+    void mouseDown (const juce::MouseEvent&) override;
+
+    bool isInterestedInFileDrag (const juce::StringArray& files) override;
+    void filesDropped (const juce::StringArray& files, int x, int y) override;
+
+private:
+    int slot;
+    juce::String note, file;
+    bool isSelected = false;
+    float flash = 0.0f;
+};
+
+class GlitchDrumEditor : public juce::AudioProcessorEditor,
+                         public juce::FileDragAndDropTarget,
+                         private juce::ChangeListener,
+                         private juce::Timer
+{
+public:
+    explicit GlitchDrumEditor (GlitchDrumProcessor&);
+    ~GlitchDrumEditor() override;
+
+    void paint (juce::Graphics&) override;
+    void resized() override;
+
+    bool isInterestedInFileDrag (const juce::StringArray& files) override;
+    void filesDropped (const juce::StringArray& files, int x, int y) override;
+
+private:
+    void changeListenerCallback (juce::ChangeBroadcaster*) override;
+    void timerCallback() override;
+
+    void chooseSample();
+    void selectSlot (int slot);
+    void loadFileIntoSlot (int slot, const juce::File& file);
+    void showSelectedSlot();
+    void refreshPads();
+
+    GlitchDrumProcessor& glitchProcessor;
+
+    // Declared early so it outlives every component that uses it.
+    ui::AncientLookAndFeel lookAndFeel;
+
+    juce::AudioFormatManager formatManager;
+    juce::AudioThumbnailCache thumbnailCache { 4 };
+    juce::AudioThumbnail thumbnail { 512, formatManager, thumbnailCache };
+
+    ui::GlitchTitle titleBox;
+    juce::Label presetLabel, sampleLabel;
+    juce::ComboBox presetBox;
+    juce::TextButton loadButton { "LOAD" };
+
+    std::vector<std::unique_ptr<SamplePad>> pads;
+    std::array<uint32_t, GlitchDrumProcessor::numSlots> lastHitCounts {};
+    std::array<float, GlitchDrumProcessor::numSlots> padFlash {};
+
+    ui::KnobPage mainPage, stutterPage, crushPage, chaosPage;
+    juce::MidiKeyboardComponent keyboard { glitchProcessor.keyboardState, juce::MidiKeyboardComponent::horizontalKeyboard };
+    ui::ScanlineOverlay scanlines;   // on top of everything
+
+    std::unique_ptr<juce::FileChooser> chooser;
+    juce::Rectangle<int> padsBounds, waveformBounds;
+    int selectedSlot = 0;
+
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (GlitchDrumEditor)
+};

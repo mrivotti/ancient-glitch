@@ -1,0 +1,79 @@
+# Ancient Glitch
+
+A glitch drum sampler plugin (VST3, AU and Standalone) built with JUCE. Load a sample on each of 16 pads, play them from MIDI, and mangle them with stutter, pitch, bitcrush, reverse and chaos.
+
+## Using it
+
+**Pads.** The 16 pads map to MIDI notes C1 (36) through D#2 (51), with the lowest pad at the bottom-left of the grid. Each note plays its pad's sample as a one-shot. Note-offs are ignored, and hits can overlap (up to 16 voices, oldest voice stolen when full).
+
+**Loading samples.**
+- Click a pad to select it, then press **LOAD** to choose a file.
+- Drag a file onto a pad to load it there, or drop it anywhere else in the window to load it into the selected pad.
+- Supported formats: `.wav`, `.aif`, `.aiff`, `.flac`, `.mp3`, `.ogg`.
+
+The pad shows its note and file name. The waveform panel shows the selected pad's sample.
+
+**Glitch controls** (shared by all pads):
+
+| Section | Control | What it does |
+|---|---|---|
+| MAIN | Gain | Output level |
+| MAIN | Pitch | ±24 semitones |
+| MAIN | Decay | Time to fade out by 60 dB (10 ms to 4 s) |
+| MAIN | Reverse | Plays the sample backwards |
+| STUTTER | Slice | Length of the window that gets repeated (5 to 500 ms) |
+| STUTTER | Repeats | How many times that window loops before playback continues (0 to 32) |
+| STUTTER | Start | Where in the sample playback begins |
+| CRUSH | Bits | Bit-depth reduction (1 to 16) |
+| CRUSH | Rate Div | Sample-and-hold downsampling (1 to 32) |
+| CHAOS | Chaos | Random pitch detune on every hit, up to ±1 octave at full |
+
+**Presets.** The dropdown in the top right loads one of nine presets: Init, Stutter Kick, Crushed Snare, Reverse Hat, Chaos Tom, Bitrot, Stutter Burst, Pitch Drop and Glitch Clap. Presets only set the glitch controls. They don't change the loaded samples.
+
+**Saving.** The loaded sample paths and selected preset are saved with the project. Sample files are referenced by path, so keep them in place. A project saved with an older build may not restore its samples.
+
+## Building
+
+Requirements: CMake 3.22 or later, and Xcode command-line tools (macOS). JUCE 8.0.4 is fetched automatically on the first configure, so you need git and an internet connection then.
+
+```sh
+cmake -S . -B build                       # Release is the default build type
+cmake --build build --target AncientGlitch_VST3 AncientGlitch_Standalone -j 8
+```
+
+Outputs:
+- VST3: `build/AncientGlitch_artefacts/Release/VST3/Ancient Glitch.vst3`
+- Standalone app: `build/AncientGlitch_artefacts/Release/Standalone/Ancient Glitch.app`
+- AU: `build/AncientGlitch_artefacts/Release/AU/` (built with the `AncientGlitch_AU` target; not tested yet)
+
+The build adds a file after signing, which breaks the bundle signature. Re-sign the VST3 after each build:
+
+```sh
+codesign --force --deep --sign - "build/AncientGlitch_artefacts/Release/VST3/Ancient Glitch.vst3"
+```
+
+## Installing
+
+You don't need to copy the plugin anywhere. Add the build folder as a plugin location in your DAW:
+
+- Bitwig: add `build/AncientGlitch_artefacts/Release/VST3` as a plugin folder, then rescan.
+- Other DAWs: point the VST3 search path at the same folder, or copy the `.vst3` bundle to `~/Library/Audio/Plug-Ins/VST3/`.
+
+If the plugin doesn't appear, rescan. If it still doesn't show, check the DAW's log for "could not read metadata" or a plugin-host crash.
+
+## Known limitations
+
+- Pads have a fixed MIDI mapping. You can't change a pad's note yet.
+- Glitch controls apply to every pad. There are no per-pad settings.
+- Presets are a UI dropdown. They don't appear in the DAW's own preset list.
+- Only the first file is used when several are dropped.
+- The AU target builds, but it hasn't been tested in a host.
+
+## Roadmap
+
+- Multi-file drop: fill consecutive pads from one drop
+- Per-pad glitch settings
+- Remappable pad notes
+- Tempo-synced stutter divisions
+- Filter and delay glitch effects
+- Drag a pad's sample out to Finder or another app
