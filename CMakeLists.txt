@@ -18,12 +18,19 @@ FetchContent_Declare(
 )
 FetchContent_MakeAvailable(JUCE)
 
+# AU is macOS-only, so Windows builds get VST3 and Standalone.
+if (APPLE)
+    set(PLUGIN_FORMATS VST3 AU Standalone)
+else()
+    set(PLUGIN_FORMATS VST3 Standalone)
+endif()
+
 juce_add_plugin(AncientGlitch
     COMPANY_NAME                "AncientGlitch"
     PLUGIN_MANUFACTURER_CODE    Angl
     PLUGIN_CODE                 Gldr
     PRODUCT_NAME                "Ancient Glitch"
-    FORMATS                     VST3 AU Standalone
+    FORMATS                     ${PLUGIN_FORMATS}
     IS_SYNTH                    TRUE
     NEEDS_MIDI_INPUT            TRUE
     NEEDS_MIDI_OUTPUT           FALSE
