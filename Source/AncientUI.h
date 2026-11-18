@@ -226,8 +226,6 @@ namespace ui
         juce::Colour colour;
         bool isToggle = false;
         bool isHero = false;   // special styling for a key control, like Mix
-        std::vector<juce::String> valueNames = {}; // if set, the knob shows these names instead of numbers
-        const char* unit = nullptr;                // if set, the value is shown as a number plus this unit
     };
 
     // A square cell with corner brackets, holding a labelled knob (or toggle).
@@ -263,22 +261,8 @@ namespace ui
                 slider->setColour (juce::Slider::textBoxTextColourId, textColour);
                 slider->setColour (juce::Slider::textBoxBackgroundColourId, backgroundColour);
                 slider->setColour (juce::Slider::textBoxOutlineColourId, juce::Colours::transparentBlack);
-                slider->textFromValueFunction = [] (double v) { return juce::String (juce::roundToInt (v * 100.0)) + "%"; };
-                if (! spec.valueNames.empty())
-                {
-                    const auto names = spec.valueNames;
-                    slider->textFromValueFunction = [names] (double v)
-                    {
-                        const int index = juce::jlimit (0, (int) names.size() - 1, juce::roundToInt (v));
-                        return names[(size_t) index];
-                    };
-                }
-                else if (spec.unit != nullptr)
-                {
-                    const juce::String unit = spec.unit;
-                    slider->textFromValueFunction = [unit] (double v) { return juce::String (juce::roundToInt (v)) + " " + unit; };
-                }
-
+                // The text under the knob comes from the parameter (see createParameterLayout), because
+                // the attachment below installs the parameter's own text functions.
                 sliderAttachment = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (apvts, spec.paramId, *slider);
                 addAndMakeVisible (*slider);
             }
