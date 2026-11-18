@@ -793,6 +793,91 @@ void testPadsAndRemoval()
     proc.removeListener (&changes);
 }
 
+// What the knob shows is the parameter's own text (the editor's slider attachment uses it), and the
+// same text is what a host shows. Typing a value into a knob goes through the same parser.
+void testParameterText()
+{
+    std::printf ("Parameter text\n");
+
+    GlitchDrumProcessor proc;
+
+    auto textOf = [&proc] (const char* id, float value)
+    {
+        auto* p = proc.apvts.getParameter (id);
+        return p->getText (p->convertTo0to1 (value), 0).toStdString();
+    };
+
+    auto valueOf = [&proc] (const char* id, const char* text)
+    {
+        auto* p = proc.apvts.getParameter (id);
+        return (double) p->convertFrom0to1 (p->getValueForText (text));
+    };
+
+    struct Show { const char* id; float value; const char* text; };
+    const Show shows[] = {
+        { "pitch", 3, "+3 st" },      { "pitch", -12, "-12 st" },  { "pitch", 0, "0 st" },
+        { "gain", 0.8f, "-1.9 dB" },  { "gain", 1.0f, "0.0 dB" }, { "gain", 2.0f, "+6.0 dB" }, { "gain", 0.0f, "-inf dB" },
+        { "decay", 400, "400 ms" },   { "decay", 1500, "1.50 s" }, { "decay", 4000, "4.00 s" },
+        { "slice", 60, "60.0 ms" },   { "slice", 250, "250 ms" },
+        { "start", 0.5f, "50%" },     { "chaos", 0.25f, "25%" },
+        { "repeats", 0, "Off" },      { "repeats", 4, "4x" },
+        { "bits", 8, "8 bit" },       { "downsample", 3, "3x" },
+    };
+
+    int wrong = 0;
+    for (const auto& c : shows)
+    {
+        const auto got = textOf (c.id, c.value);
+        if (got != c.text)
+        {
+            ++wrong;
+            std::printf ("        %s %.2f shows '%s', want '%s'\n", c.id, c.value, got.c_str(), c.text);
+        }
+    }
+    check (wrong == 0, "knobs show values with units (st, dB, ms, s, %, bit, x)");
+
+    struct Type { const char* id; const char* text; double value; double tolerance; };
+    const Type types[] = {
+        { "pitch", "+5", 5, 0 },         { "pitch", "-7 st", -7, 0 },
+        { "gain", "-6 dB", 0.501, 0.001 }, { "gain", "-inf", 0.0, 0 },       { "gain", "3", 1.413, 0.001 },
+        { "decay", "1.5 s", 1500, 0 },   { "decay", "250", 250, 0 },         { "decay", "250 ms", 250, 0 },
+        { "start", "25%", 0.25, 0.001 }, { "start", "25", 0.25, 0.001 },     { "chaos", "80%", 0.8, 0.001 },
+        { "repeats", "off", 0, 0 },      { "repeats", "7x", 7, 0 },          { "bits", "12 bit", 12, 0 },
+        { "downsample", "4x", 4, 0 },    { "slice", "120 ms", 120, 0.05 },
+    };
+
+    wrong = 0;
+    for (const auto& c : types)
+    {
+        const double got = valueOf (c.id, c.text);
+        if (std::abs (got - c.value) > c.tolerance + 1.0e-9)
+        {
+            ++wrong;
+            std::printf ("        typing '%s' into %s gives %.4f, want %.4f\n", c.text, c.id, got, c.value);
+        }
+    }
+    check (wrong == 0, "typed values are understood, with or without the unit");
+
+    // For every parameter and many positions: text -> value -> text must give the same text.
+    wrong = 0;
+    for (auto* base : proc.getParameters())
+    {
+        auto* p = dynamic_cast<juce::RangedAudioParameter*> (base);
+        for (int i = 0; i <= 40; ++i)
+        {
+            const float norm = (float) i / 40.0f;
+            const auto text = p->getText (norm, 0);
+            const auto again = p->getText (p->getValueForText (text), 0);
+            if (text != again)
+            {
+                ++wrong;
+                std::printf ("        %s: '%s' is read back as '%s'\n", p->getParameterID().toRawUTF8(), text.toRawUTF8(), again.toRawUTF8());
+            }
+        }
+    }
+    check (wrong == 0, "every parameter's text reads back to itself across its range");
+}
+
 //==============================================================================
 void writeWav (const juce::File& file, const Audio& a)
 {
@@ -892,6 +977,7 @@ int main (int argc, char** argv)
     testSampleLifetime();
     testPersistence();
     testPadsAndRemoval();
+    testParameterText();
 
     std::printf ("\n%d check%s failed\n", failures, failures == 1 ? "" : "s");
     return failures == 0 ? 0 : 1;

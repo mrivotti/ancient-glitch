@@ -811,34 +811,76 @@ juce::AudioProcessorValueTreeState::ParameterLayout GlitchDrumProcessor::createP
 
     std::vector<std::unique_ptr<RangedAudioParameter>> params;
 
-    params.push_back (std::make_unique<AudioParameterFloat> (ParameterID { "pitch", 1 }, "Pitch",
-        NormalisableRange<float> (-24.0f, 24.0f, 1.0f), 0.0f));
+    // Each parameter formats and parses its own text, with the unit in it. The editor's knobs show
+    // exactly this (the slider attachment takes over their text), and so does the host.
+    auto floatParam = [&params] (const char* id, const char* name, NormalisableRange<float> range, float def,
+                                 std::function<String (float)> toText, std::function<float (const String&)> fromText)
+    {
+        params.push_back (std::make_unique<AudioParameterFloat> (ParameterID { id, 1 }, name, range, def,
+            AudioParameterFloatAttributes()
+                .withStringFromValueFunction ([toText] (float v, int) { return toText (v); })
+                .withValueFromStringFunction ([fromText] (const String& t) { return fromText (t); })));
+    };
 
-    params.push_back (std::make_unique<AudioParameterFloat> (ParameterID { "start", 1 }, "Start",
-        NormalisableRange<float> (0.0f, 0.99f, 0.001f), 0.0f));
+    auto intParam = [&params] (const char* id, const char* name, int lo, int hi, int def,
+                               std::function<String (int)> toText, std::function<int (const String&)> fromText)
+    {
+        params.push_back (std::make_unique<AudioParameterInt> (ParameterID { id, 1 }, name, lo, hi, def,
+            AudioParameterIntAttributes()
+                .withStringFromValueFunction ([toText] (int v, int) { return toText (v); })
+                .withValueFromStringFunction ([fromText] (const String& t) { return fromText (t); })));
+    };
 
-    params.push_back (std::make_unique<AudioParameterFloat> (ParameterID { "slice", 1 }, "Slice",
-        NormalisableRange<float> (5.0f, 500.0f, 0.1f, 0.4f), 60.0f));
+    floatParam ("pitch", "Pitch", NormalisableRange<float> (-24.0f, 24.0f, 1.0f), 0.0f,
+                [] (float v) { const int st = roundToInt (v); return String (st > 0 ? "+" : "") + String (st) + " st"; },
+                [] (const String& t) { return t.getFloatValue(); });
 
-    params.push_back (std::make_unique<AudioParameterInt> (ParameterID { "repeats", 1 }, "Repeats",
-        0, 32, 0));
+    floatParam ("start", "Start", NormalisableRange<float> (0.0f, 0.99f, 0.001f), 0.0f,
+                [] (float v) { return String (roundToInt (v * 100.0f)) + "%"; },
+                [] (const String& t) { return t.getFloatValue() / 100.0f; });
 
-    params.push_back (std::make_unique<AudioParameterFloat> (ParameterID { "chaos", 1 }, "Chaos",
-        NormalisableRange<float> (0.0f, 1.0f), 0.0f));
+    floatParam ("slice", "Slice", NormalisableRange<float> (5.0f, 500.0f, 0.1f, 0.4f), 60.0f,
+                [] (float v) { return (v < 100.0f ? String (v, 1) : String (roundToInt (v))) + " ms"; },
+                [] (const String& t) { return t.getFloatValue(); });
 
-    params.push_back (std::make_unique<AudioParameterInt> (ParameterID { "bits", 1 }, "Bits",
-        1, 16, 16));
+    intParam ("repeats", "Repeats", 0, 32, 0,
+              [] (int v) { return v == 0 ? String ("Off") : String (v) + "x"; },
+              [] (const String& t) { return t.containsIgnoreCase ("off") ? 0 : t.getIntValue(); });
 
-    params.push_back (std::make_unique<AudioParameterInt> (ParameterID { "downsample", 1 }, "Rate Div",
-        1, 32, 1));
+    floatParam ("chaos", "Chaos", NormalisableRange<float> (0.0f, 1.0f), 0.0f,
+                [] (float v) { return String (roundToInt (v * 100.0f)) + "%"; },
+                [] (const String& t) { return t.getFloatValue() / 100.0f; });
 
-    params.push_back (std::make_unique<AudioParameterFloat> (ParameterID { "decay", 1 }, "Decay",
-        NormalisableRange<float> (10.0f, maxDecayMs, 1.0f, 0.4f), 400.0f));
+    intParam ("bits", "Bits", 1, 16, 16,
+              [] (int v) { return String (v) + " bit"; },
+              [] (const String& t) { return t.getIntValue(); });
+
+    intParam ("downsample", "Rate Div", 1, 32, 1,
+              [] (int v) { return String (v) + "x"; },
+              [] (const String& t) { return t.getIntValue(); });
+
+    // Decay: milliseconds up to a second, then seconds. A bare number is milliseconds.
+    floatParam ("decay", "Decay", NormalisableRange<float> (10.0f, maxDecayMs, 1.0f, 0.4f), 400.0f,
+                [] (float v) { return v >= 1000.0f ? String (v / 1000.0f, 2) + " s" : String (roundToInt (v)) + " ms"; },
+                [] (const String& t)
+                {
+                    const float n = t.getFloatValue();
+                    return (t.trim().endsWithIgnoreCase ("s") && ! t.trim().endsWithIgnoreCase ("ms")) ? n * 1000.0f : n;
+                });
 
     params.push_back (std::make_unique<AudioParameterBool> (ParameterID { "reverse", 1 }, "Reverse", false));
 
-    params.push_back (std::make_unique<AudioParameterFloat> (ParameterID { "gain", 1 }, "Gain",
-        NormalisableRange<float> (0.0f, 2.0f), 0.8f));
+    // Gain is a linear amplitude (0 to 2), shown in decibels. A bare number typed in is dB.
+    floatParam ("gain", "Gain", NormalisableRange<float> (0.0f, 2.0f), 0.8f,
+                [] (float v)
+                {
+                    if (v < 1.0e-4f)
+                        return String ("-inf dB");
+
+                    const float db = Decibels::gainToDecibels (v);
+                    return std::abs (db) < 0.05f ? String ("0.0 dB") : String::formatted ("%+.1f dB", db);
+                },
+                [] (const String& t) { return t.containsIgnoreCase ("inf") ? 0.0f : Decibels::decibelsToGain (t.getFloatValue()); });
 
     return { params.begin(), params.end() };
 }

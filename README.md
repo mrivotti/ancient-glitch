@@ -20,7 +20,7 @@ The pad shows its note and file name. The waveform panel shows the selected pad'
 
 | Section | Control | What it does |
 |---|---|---|
-| MAIN | Gain | Output level |
+| MAIN | Gain | Output level, shown in dB (0 to +6 dB at the top; unity is 0.0 dB) |
 | MAIN | Pitch | ±24 semitones |
 | MAIN | Decay | Time to fade out by 60 dB (10 ms to 4 s) |
 | MAIN | Reverse | Plays the sample backwards |
@@ -30,6 +30,8 @@ The pad shows its note and file name. The waveform panel shows the selected pad'
 | CRUSH | Bits | Bit-depth reduction (1 to 16) |
 | CRUSH | Rate Div | Sample-and-hold downsampling (1 to 32) |
 | CHAOS | Chaos | Random pitch detune on every hit, up to ±1 octave at full |
+
+You can type a value into any knob's readout (double-click it). Units are optional: `-6` in Gain is -6 dB, `1.5 s` or `250` in Decay is 1.5 s or 250 ms, `25` in Start is 25%.
 
 **Presets.** The dropdown in the top right loads one of nine presets: Init, Stutter Kick, Crushed Snare, Reverse Hat, Chaos Tom, Bitrot, Stutter Burst, Pitch Drop and Glitch Clap. Presets only set the glitch controls. They don't change the loaded samples.
 
