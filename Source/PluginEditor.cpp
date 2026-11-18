@@ -16,8 +16,7 @@ namespace
     // Box background, thin outline and corner brackets in an accent colour.
     void drawFrame (juce::Graphics& g, juce::Rectangle<float> b, juce::Colour accent, float strength)
     {
-        g.setColour (boxColour);
-        g.fillRect (b);
+        ancient::theme::fillSurface (g, b, boxColour);
         g.setColour (boxOutline.interpolatedWith (accent, 0.15f + 0.6f * strength));
         g.drawRect (b, 1.0f);
 
@@ -66,8 +65,7 @@ void SamplePad::paint (juce::Graphics& g)
     // Selected pads glow phosphor; a hit flashes red.
     auto fill = boxColour.interpolatedWith (phosphorColour, isSelected ? 0.14f : 0.0f);
     fill = fill.interpolatedWith (glitchColour, 0.55f * flash);
-    g.setColour (fill);
-    g.fillRect (b);
+    ancient::theme::fillSurface (g, b, fill);
 
     const auto accent = flash > 0.05f ? glitchColour : phosphorColour;
     drawFrame (g, b, accent, juce::jmax (isSelected ? 0.4f : 0.0f, flash));
@@ -140,10 +138,9 @@ void SamplePad::filesDropped (const juce::StringArray& files, int, int)
 }
 
 //==============================================================================
-GlitchDrumEditor::GlitchDrumEditor (GlitchDrumProcessor& p)
-    : AudioProcessorEditor (p),
-      glitchProcessor (p),
-      titleBox ("ANCIENT GLITCH"),
+GlitchDrumPanel::GlitchDrumPanel (GlitchDrumProcessor& p)
+    : glitchProcessor (p),
+      header ("ANCIENT GLITCH"),
       mainPage (p.apvts,
                 "MAIN",
                 phosphorColour,
@@ -178,14 +175,10 @@ GlitchDrumEditor::GlitchDrumEditor (GlitchDrumProcessor& p)
     thumbnail.addChangeListener (this);
 
     // Presets: the dropdown applies a preset's values to the glitch knobs.
-    presetBox.addItemList (GlitchDrumProcessor::getPresetNames(), 1);
-    presetBox.setSelectedItemIndex (glitchProcessor.getCurrentPreset(), juce::dontSendNotification);
-    presetBox.onChange = [this] { glitchProcessor.applyPreset (presetBox.getSelectedItemIndex()); };
-
-    presetLabel.setText ("PRESET", juce::dontSendNotification);
-    presetLabel.setJustificationType (juce::Justification::centredRight);
-    presetLabel.setFont (mono (14.0f));
-    presetLabel.setColour (juce::Label::textColourId, phosphorColour);
+    header.presets.addItemList (GlitchDrumProcessor::getPresetNames(), 1);
+    header.presets.setSelectedItemIndex (glitchProcessor.getCurrentPreset(), juce::dontSendNotification);
+    header.presets.onChange = [this] { glitchProcessor.applyPreset (header.presets.getSelectedItemIndex()); };
+    header.onSkinChosen = [this] (int index) { if (onSkinChosen) onSkinChosen (index); };
 
     sampleLabel.setFont (mono (14.0f));
     sampleLabel.setColour (juce::Label::textColourId, textColour);
@@ -227,8 +220,7 @@ GlitchDrumEditor::GlitchDrumEditor (GlitchDrumProcessor& p)
         pads.push_back (std::move (pad));
     }
 
-    for (auto* c : { static_cast<juce::Component*> (&titleBox), static_cast<juce::Component*> (&presetLabel),
-                     static_cast<juce::Component*> (&presetBox), static_cast<juce::Component*> (&sampleLabel),
+    for (auto* c : { static_cast<juce::Component*> (&header), static_cast<juce::Component*> (&sampleLabel),
                      static_cast<juce::Component*> (&loadButton), static_cast<juce::Component*> (&clearButton),
                      static_cast<juce::Component*> (&mainPage),
                      static_cast<juce::Component*> (&stutterPage), static_cast<juce::Component*> (&crushPage),
@@ -245,19 +237,19 @@ GlitchDrumEditor::GlitchDrumEditor (GlitchDrumProcessor& p)
     refreshFromProcessor();
 
     // Set the size last: this triggers resized(), which needs all controls created.
-    setSize (1040, 760);
+    setSize (designWidth, designHeight);
 }
 
-GlitchDrumEditor::~GlitchDrumEditor()
+GlitchDrumPanel::~GlitchDrumPanel()
 {
     thumbnail.removeChangeListener (this);
     setLookAndFeel (nullptr);
 }
 
 //==============================================================================
-void GlitchDrumEditor::paint (juce::Graphics& g)
+void GlitchDrumPanel::paint (juce::Graphics& g)
 {
-    g.fillAll (backgroundColour);
+    ancient::theme::paintBackdrop (g, getLocalBounds().toFloat());
 
     // Pads frame.
     drawFrame (g, padsBounds.toFloat(), phosphorColour, 0.25f);
@@ -279,7 +271,7 @@ void GlitchDrumEditor::paint (juce::Graphics& g)
     }
 }
 
-void GlitchDrumEditor::resized()
+void GlitchDrumPanel::resized()
 {
     if (pads.size() < (size_t) GlitchDrumProcessor::numSlots)  // controls not created yet
         return;
@@ -288,12 +280,7 @@ void GlitchDrumEditor::resized()
     const int gap = 12;
     auto area = getLocalBounds().reduced (margin);
 
-    // Top row: title on the left, preset dropdown on the right.
-    auto top = area.removeFromTop (50);
-    titleBox.setBounds (top.removeFromLeft (420));
-    presetBox.setBounds (top.removeFromRight (300).reduced (0, 9));
-    top.removeFromRight (10);
-    presetLabel.setBounds (top.removeFromRight (90));
+    header.setBounds (area.removeFromTop (ancient::theme::HeaderBar::height));
 
     area.removeFromTop (gap - 4);
 
@@ -345,7 +332,7 @@ void GlitchDrumEditor::resized()
 }
 
 //==============================================================================
-bool GlitchDrumEditor::isInterestedInFileDrag (const juce::StringArray& files)
+bool GlitchDrumPanel::isInterestedInFileDrag (const juce::StringArray& files)
 {
     for (const auto& f : files)
         if (juce::File (f).hasFileExtension (audioExtensions))
@@ -354,7 +341,7 @@ bool GlitchDrumEditor::isInterestedInFileDrag (const juce::StringArray& files)
     return false;
 }
 
-void GlitchDrumEditor::filesDropped (const juce::StringArray& files, int, int)
+void GlitchDrumPanel::filesDropped (const juce::StringArray& files, int, int)
 {
     if (files.isEmpty())
         return;
@@ -362,13 +349,13 @@ void GlitchDrumEditor::filesDropped (const juce::StringArray& files, int, int)
     loadFileIntoSlot (selectedSlot, juce::File (files[0]));
 }
 
-void GlitchDrumEditor::changeListenerCallback (juce::ChangeBroadcaster* source)
+void GlitchDrumPanel::changeListenerCallback (juce::ChangeBroadcaster* source)
 {
     if (source == &thumbnail)
         repaint();
 }
 
-void GlitchDrumEditor::timerCallback()
+void GlitchDrumPanel::timerCallback()
 {
     glitchProcessor.releaseRetiredSamples();
 
@@ -396,7 +383,7 @@ void GlitchDrumEditor::timerCallback()
 }
 
 //==============================================================================
-void GlitchDrumEditor::chooseSample()
+void GlitchDrumPanel::chooseSample()
 {
     const int slot = selectedSlot;   // the pad that was selected when LOAD was pressed
     chooser = std::make_unique<juce::FileChooser> ("Choose a sample", juce::File(), audioWildcards);
@@ -411,13 +398,13 @@ void GlitchDrumEditor::chooseSample()
                           });
 }
 
-void GlitchDrumEditor::removeSlot (int slot)
+void GlitchDrumPanel::removeSlot (int slot)
 {
     glitchProcessor.removeSample (slot);
     refreshFromProcessor();
 }
 
-void GlitchDrumEditor::showPadMenu (int slot)
+void GlitchDrumPanel::showPadMenu (int slot)
 {
     const bool hasSomething = glitchProcessor.getSample (slot) != nullptr
                               || glitchProcessor.getMissingPath (slot).isNotEmpty();
@@ -427,7 +414,7 @@ void GlitchDrumEditor::showPadMenu (int slot)
     menu.addItem (2, "Remove sample", hasSomething);
 
     menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (pads[(size_t) slot].get()),
-                        [safe = juce::Component::SafePointer<GlitchDrumEditor> (this), slot] (int choice)
+                        [safe = juce::Component::SafePointer<GlitchDrumPanel> (this), slot] (int choice)
                         {
                             if (safe == nullptr)
                                 return;
@@ -439,7 +426,7 @@ void GlitchDrumEditor::showPadMenu (int slot)
                         });
 }
 
-void GlitchDrumEditor::selectSlot (int slot)
+void GlitchDrumPanel::selectSlot (int slot)
 {
     // Pads are played by clicking, so this runs on every hit: don't redo the waveform for the same pad.
     if (slot == selectedSlot)
@@ -449,13 +436,13 @@ void GlitchDrumEditor::selectSlot (int slot)
     refreshFromProcessor();
 }
 
-void GlitchDrumEditor::loadFileIntoSlot (int slot, const juce::File& file)
+void GlitchDrumPanel::loadFileIntoSlot (int slot, const juce::File& file)
 {
     sampleLabel.setText ("Loading " + file.getFileName() + "...", juce::dontSendNotification);
 
     // Decoding happens off the message thread, so a long mp3 can't freeze the window.
     glitchProcessor.loadSampleAsync (slot, file,
-        [safe = juce::Component::SafePointer<GlitchDrumEditor> (this), slot, file] (bool ok)
+        [safe = juce::Component::SafePointer<GlitchDrumPanel> (this), slot, file] (bool ok)
         {
             if (safe == nullptr)
                 return;
@@ -475,14 +462,14 @@ void GlitchDrumEditor::loadFileIntoSlot (int slot, const juce::File& file)
         });
 }
 
-void GlitchDrumEditor::refreshFromProcessor()
+void GlitchDrumPanel::refreshFromProcessor()
 {
     lastRevision = glitchProcessor.getSampleRevision();
     showSelectedSlot();
     refreshPads();
 }
 
-void GlitchDrumEditor::showSelectedSlot()
+void GlitchDrumPanel::showSelectedSlot()
 {
     const auto note = noteNameFor (GlitchDrumProcessor::baseNote + selectedSlot);
     const auto sample = glitchProcessor.getSample (selectedSlot);
@@ -513,7 +500,7 @@ void GlitchDrumEditor::showSelectedSlot()
     repaint();
 }
 
-void GlitchDrumEditor::refreshPads()
+void GlitchDrumPanel::refreshPads()
 {
     for (int i = 0; i < GlitchDrumProcessor::numSlots; ++i)
     {
@@ -526,4 +513,35 @@ void GlitchDrumEditor::refreshPads()
         pads[(size_t) i]->setInfo (noteNameFor (GlitchDrumProcessor::baseNote + i), name,
                                    i == selectedSlot, sample == nullptr && missing.isNotEmpty());
     }
+}
+
+//==============================================================================
+GlitchDrumEditor::GlitchDrumEditor (GlitchDrumProcessor& p)
+    : AudioProcessorEditor (p), processor (p)
+{
+    buildPanel();
+    setSize (GlitchDrumPanel::designWidth, GlitchDrumPanel::designHeight);
+}
+
+void GlitchDrumEditor::buildPanel()
+{
+    ancient::theme::ensureSkin();
+    panel = std::make_unique<GlitchDrumPanel> (processor);
+    addAndMakeVisible (*panel);
+    panel->setBounds (getLocalBounds());
+    panel->onSkinChosen = [this] (int index)
+    {
+        ancient::theme::changeSkin (this, index, [] (GlitchDrumEditor& e) { e.buildPanel(); });
+    };
+}
+
+void GlitchDrumEditor::paint (juce::Graphics& g)
+{
+    g.fillAll (ancient::theme::background);
+}
+
+void GlitchDrumEditor::resized()
+{
+    if (panel != nullptr)
+        panel->setBounds (getLocalBounds());
 }

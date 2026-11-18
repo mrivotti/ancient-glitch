@@ -2,66 +2,28 @@
 
 #include <juce_audio_processors/juce_audio_processors.h>
 #include <juce_gui_basics/juce_gui_basics.h>
+#include "Theme.h"
 
-// Visual theme: an old, bugged, glitching CRT terminal.
+// The interface is drawn in the current skin (see Theme.h). These names stay as short aliases for its colours,
+// and always read the skin that is applied now.
 namespace ui
 {
-    inline const juce::Colour backgroundColour { 0xff070a06 };
-    inline const juce::Colour boxColour        { 0xff0f1810 };
-    inline const juce::Colour boxOutline       { 0xff2d4d36 };
-    inline const juce::Colour textColour       { 0xffc8ffd4 };
-    inline const juce::Colour phosphorColour   { 0xff7dff9a }; // Main section, title
-    inline const juce::Colour accentColour     { 0xffffb13b }; // Intensity section (amber)
-    inline const juce::Colour glitchColour     { 0xffff3d6b }; // Glitch section (red)
-    inline const juce::Colour stereoColour     { 0xff38f0ff }; // Stereo section (cyan)
-    inline const juce::Colour tempoColour      { 0xffb47aff }; // Sync section (purple)
-    inline const juce::Colour mixColour        { 0xff7dff9a }; // Mix knob (phosphor)
+    inline const juce::Colour& backgroundColour = ancient::theme::background;
+    inline const juce::Colour& boxColour        = ancient::theme::box;
+    inline const juce::Colour& boxOutline       = ancient::theme::boxOutline;
+    inline const juce::Colour& textColour       = ancient::theme::text;
+    inline const juce::Colour& phosphorColour   = ancient::theme::phosphor; // Main section, title
+    inline const juce::Colour& accentColour     = ancient::theme::amber;    // Intensity section
+    inline const juce::Colour& glitchColour     = ancient::theme::glitch;   // Glitch section
+    inline const juce::Colour& stereoColour     = ancient::theme::cyan;     // Stereo section
+    inline const juce::Colour& tempoColour      = ancient::theme::purple;   // Sync section
+    inline const juce::Colour& mixColour        = ancient::theme::phosphor; // Mix knob
 
-    juce::Font mono (float size, bool bold = true);
+    using AncientLookAndFeel = ancient::theme::LookAndFeel;
+    using Box                = ancient::theme::Box;
+    using GlitchTitle        = ancient::theme::GlitchTitle;
 
-    // Look and feel: tick-mark knobs with block pointers and monospace text.
-    class AncientLookAndFeel : public juce::LookAndFeel_V4
-    {
-    public:
-        AncientLookAndFeel();
-
-        juce::Font getComboBoxFont (juce::ComboBox&) override;
-        juce::Font getPopupMenuFont() override;
-
-        void drawRotarySlider (juce::Graphics&, int x, int y, int width, int height,
-                               float sliderPos, float startAngle, float endAngle,
-                               juce::Slider&) override;
-    };
-
-    // A square box with a double border and optional centred text. Also used as a background for controls.
-    class Box : public juce::Component
-    {
-    public:
-        Box (const juce::String& text, juce::Colour accent, float fontSize = 15.0f);
-
-        void paint (juce::Graphics&) override;
-
-    private:
-        juce::String boxText;
-        juce::Colour accentColour;
-        float textSize;
-    };
-
-    // The main title, with occasional glitch frames: colour split and sliced bands.
-    class GlitchTitle : public juce::Component, private juce::Timer
-    {
-    public:
-        explicit GlitchTitle (const juce::String& text);
-
-        void paint (juce::Graphics&) override;
-
-    private:
-        void timerCallback() override;
-
-        juce::String titleText;
-        int glitchFrames = 0;
-        juce::Random random;
-    };
+    inline juce::Font mono (float size, bool bold = true) { return ancient::theme::mono (size, bold); }
 
     // Scanlines and a vignette, drawn over everything, plus an occasional rolling bar. Ignores the mouse.
     // The vignette and scanlines never change, so they are rendered once into an image per size.
