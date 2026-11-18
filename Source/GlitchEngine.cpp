@@ -89,6 +89,7 @@ void GlitchEngine::trigger (const VoiceSettings& s, int slot, int velocity)
     v.slot         = slot;
     v.reverse      = s.reverse;
     v.increment    = ratio * sourceRate / hostSampleRate;
+    dsp::designAntiAliasKernel (v.antiAlias, v.increment);
     v.regionStart  = std::floor (s.start * length);
     v.regionLength = length - v.regionStart;
     v.windowLength = juce::jmin (s.sliceMs * 0.001 * sourceRate, v.regionLength);
@@ -202,8 +203,20 @@ void GlitchEngine::renderVoiceFrame (Voice& v, float& left, float& right, const 
             // untouched path clean: with the crush controls at rest it is transparent.
             if (v.holdCounter == 0)
             {
-                v.heldLeft  = dsp::crush (dsp::readInterpolated (audio, 0, position), s.bits);
-                v.heldRight = dsp::crush (dsp::readInterpolated (audio, juce::jmin (1, numChannels - 1), position), s.bits);
+                float l, r;
+
+                if (v.antiAlias.taps > 0)   // reading faster than the output rate: band-limit first
+                {
+                    dsp::readFiltered (audio, position, v.antiAlias, l, r);
+                }
+                else
+                {
+                    l = dsp::readInterpolated (audio, 0, position);
+                    r = dsp::readInterpolated (audio, juce::jmin (1, numChannels - 1), position);
+                }
+
+                v.heldLeft  = dsp::crush (l, s.bits);
+                v.heldRight = dsp::crush (r, s.bits);
             }
             v.holdCounter = (v.holdCounter + 1) % juce::jmax (1, s.downsample);
 

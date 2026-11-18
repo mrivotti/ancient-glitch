@@ -191,6 +191,26 @@ double toneToNoiseDb (const std::vector<float>& y, double freq, double decayMs, 
     return 10.0 * std::log10 (signal / (noise + 1.0e-30));
 }
 
+// Level of a sine of the given frequency in y (decay envelope divided out), as a peak amplitude in dB.
+double toneLevelDb (const std::vector<float>& y, double freq, double decayMs, size_t from, size_t to)
+{
+    const double decaySamples = decayMs * 0.001 * hostRate;
+    const double coef = std::pow (0.001, 1.0 / decaySamples);
+    const double w = 2.0 * juce::MathConstants<double>::pi * freq / hostRate;
+
+    double sc = 0.0, cc = 0.0;
+    for (size_t i = from; i < to; ++i)
+    {
+        const double z = y[i] / std::pow (coef, (double) i);
+        sc += z * std::sin (w * (double) i);
+        cc += z * std::cos (w * (double) i);
+    }
+
+    const double n = (double) (to - from);
+    const double amp = 2.0 * std::sqrt (sc * sc + cc * cc) / n;
+    return 20.0 * std::log10 (amp + 1.0e-12);
+}
+
 //==============================================================================
 int failures = 0;
 
@@ -325,6 +345,67 @@ void testPitchAndInterpolation()
         const double outFreq = c.srcFreq * std::pow (2.0, c.pitch / 12.0);
         const double db = toneToNoiseDb (a.left, outFreq, 1000.0, 480, 19200);
         check (db >= c.minDb, fmt ("%.1f dB tone-to-noise (want >= %.0f): ", db, c.minDb) + c.name);
+    }
+}
+
+void testAliasing()
+{
+    std::printf ("Aliasing when pitching up\n");
+
+    auto level = [] (double srcFreq, double srcRate, double pitch, double measureFreq)
+    {
+        GlitchDrumProcessor proc;
+        proc.setSample (0, sineSample (srcFreq, srcRate, 1.0), srcRate);
+        setParam (proc, "pitch", (float) pitch);
+        setParam (proc, "decay", 1000.0f);
+        const auto a = render (proc, 256, 24000, { { 0, 36 } });
+        return toneLevelDb (a.left, measureFreq, 1000.0, 480, 19200);
+    };
+
+    // The reference: a clean tone well inside the band.
+    const double reference = level (3000.0, hostRate, 0.0, 3000.0);
+
+    // 15 kHz up an octave is 30 kHz: above Nyquist (24 kHz), so it must vanish. Unfiltered it
+    // folds back to 48 - 30 = 18 kHz at nearly full level.
+    const double folded = level (15000.0, hostRate, 12.0, hostRate - 30000.0);
+    check (folded < reference - 40.0, fmt ("15 kHz up an octave: alias at %.1f dB, tone at %.1f dB", folded, reference));
+
+    // Two octaves up: 9 kHz becomes 36 kHz, which folds to 12 kHz.
+    const double folded2 = level (9000.0, hostRate, 24.0, hostRate - 36000.0);
+    check (folded2 < reference - 40.0, fmt ("9 kHz up two octaves: alias at %.1f dB, tone at %.1f dB", folded2, reference));
+
+    // A 96 kHz sample plays at a ratio of 2 even with no pitch shift: its 30 kHz tone has no
+    // business in a 48 kHz output (it would fold to 18 kHz).
+    const double folded3 = level (30000.0, 2.0 * hostRate, 0.0, hostRate - 30000.0);
+    check (folded3 < reference - 40.0, fmt ("30 kHz tone in a 96 kHz sample: alias at %.1f dB, tone at %.1f dB", folded3, reference));
+
+    // The filter must leave what can be heard alone.
+    const double kept = level (3000.0, hostRate, 12.0, 6000.0);
+    check (std::abs (kept - reference) < 0.5, fmt ("3 kHz up an octave keeps its level: %.2f dB vs %.2f dB", kept, reference));
+
+    const double kept2 = level (6000.0, hostRate, 12.0, 12000.0);
+    check (std::abs (kept2 - reference) < 1.0, fmt ("6 kHz up an octave (12 kHz out) keeps its level: %.2f dB vs %.2f dB", kept2, reference));
+
+    const double kept3 = level (8000.0, hostRate, 12.0, 16000.0);
+    check (std::abs (kept3 - reference) < 3.0, fmt ("8 kHz up an octave (16 kHz out) stays within 3 dB: %.2f dB vs %.2f dB", kept3, reference));
+    // Cost of the filter in the worst realistic case: every voice pitched two octaves up, on
+    // stereo material. A loose guard (it must stay well under real time), not a benchmark.
+    {
+        GlitchDrumProcessor proc;
+        proc.setSample (0, sineSample (500.0, 44100.0, 4.0), 44100.0);   // long enough to play throughout
+        setParam (proc, "pitch", 24.0f);
+        setParam (proc, "decay", 4000.0f);
+        std::vector<Event> events;
+        for (int i = 0; i < 16; ++i)
+            events.push_back ({ i * 64, 36, 100 });
+
+        const int frames = (int) hostRate * 2;
+        const auto start = juce::Time::getMillisecondCounterHiRes();
+        const auto a = render (proc, 256, frames, events);
+        const double ms = juce::Time::getMillisecondCounterHiRes() - start;
+        const double load = ms / (2000.0);
+        check (allFinite (a.left) && load < 0.25,
+               fmt ("16 voices at +24 st use %.1f%% of one core (limit 25%%)", load * 100.0));
     }
 }
 
@@ -970,6 +1051,7 @@ int main (int argc, char** argv)
     testBlockSizeIndependence();
     testChaosIsReproducible();
     testPitchAndInterpolation();
+    testAliasing();
     testClicks();
     testHeadroom();
     testPresets();
