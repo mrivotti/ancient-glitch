@@ -14,7 +14,7 @@ class SamplePad : public juce::Component,
 public:
     explicit SamplePad (int slotIndex);
 
-    void setInfo (const juce::String& noteName, const juce::String& fileName, bool selected);
+    void setInfo (const juce::String& noteName, const juce::String& fileName, bool selected, bool missing);
     void setFlash (float amount);
 
     std::function<void (int)> onClicked;
@@ -30,6 +30,7 @@ private:
     int slot;
     juce::String note, file;
     bool isSelected = false;
+    bool isMissing = false;   // the project refers to a file that could not be loaded
     float flash = 0.0f;
 };
 
@@ -55,6 +56,7 @@ private:
     void chooseSample();
     void selectSlot (int slot);
     void loadFileIntoSlot (int slot, const juce::File& file);
+    void refreshFromProcessor();
     void showSelectedSlot();
     void refreshPads();
 
@@ -83,6 +85,7 @@ private:
     std::unique_ptr<juce::FileChooser> chooser;
     juce::Rectangle<int> padsBounds, waveformBounds;
     int selectedSlot = 0;
+    uint32_t lastRevision = 0;   // GlitchDrumProcessor::getSampleRevision() at the last refresh
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (GlitchDrumEditor)
 };

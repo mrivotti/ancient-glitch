@@ -77,9 +77,54 @@ namespace
                         d[juce::jmin (last, i + 2)], frac);
     }
 
-    juce::Identifier slotKey (int slot)
+    constexpr juce::uint32 stateMagic = 0x41475332;  // "AGS2": the project format with embedded samples
+    const juce::Identifier sampleNode ("SAMPLE");
+
+    // Lossless copy of a sample for storing in the project (24-bit FLAC).
+    juce::MemoryBlock encodeFlac (const juce::AudioBuffer<float>& audio, double sampleRate)
     {
-        return juce::Identifier ("slot" + juce::String (slot));
+        juce::MemoryBlock block;
+        {
+            juce::FlacAudioFormat flac;
+            std::unique_ptr<juce::AudioFormatWriter> writer (
+                flac.createWriterFor (new juce::MemoryOutputStream (block, false), sampleRate,
+                                      (unsigned int) audio.getNumChannels(), 24, {}, 5));
+
+            if (writer == nullptr || ! writer->writeFromAudioSampleBuffer (audio, 0, audio.getNumSamples()))
+                return {};
+        }   // the writer is destroyed here, which finishes the file
+
+        return block;
+    }
+
+    // Decodes audio from a reader into at most two channels. Rejects anything over the length cap.
+    bool readAll (juce::AudioFormatReader& reader, double maxSeconds,
+                  juce::AudioBuffer<float>& out, double& sampleRate)
+    {
+        if (reader.lengthInSamples <= 0 || reader.numChannels == 0 || reader.sampleRate <= 0.0
+            || (double) reader.lengthInSamples > maxSeconds * reader.sampleRate)
+            return false;
+
+        const int numChannels = (int) juce::jmin ((juce::uint32) 2, reader.numChannels);
+        const int length = (int) reader.lengthInSamples;
+
+        out.setSize (numChannels, length);
+
+        if (! reader.read (out.getArrayOfWritePointers(), numChannels, 0, length))
+            return false;
+
+        sampleRate = reader.sampleRate;
+        return true;
+    }
+
+    bool decodeFlac (const juce::MemoryBlock& block, double maxSeconds,
+                     juce::AudioBuffer<float>& out, double& sampleRate)
+    {
+        juce::FlacAudioFormat flac;
+        std::unique_ptr<juce::AudioFormatReader> reader (
+            flac.createReaderFor (new juce::MemoryInputStream (block, false), true));
+
+        return reader != nullptr && readAll (*reader, maxSeconds, out, sampleRate);
     }
 }
 
@@ -234,6 +279,7 @@ void GlitchDrumProcessor::releaseVoiceSample (Voice& v)
 void GlitchDrumProcessor::releaseRetiredSamples()
 {
     std::vector<std::shared_ptr<const LoadedSample>> doomed;
+    const juce::ScopedLock lock (retireLock);
     const auto read = retiredFifo.read (retiredFifo.getNumReady());
 
     for (int i = 0; i < read.blockSize1; ++i)
@@ -470,29 +516,33 @@ bool GlitchDrumProcessor::loadSample (int slot, const juce::File& file)
 
     std::unique_ptr<juce::AudioFormatReader> reader (formatManager.createReaderFor (file));
 
-    if (reader == nullptr || reader->lengthInSamples <= 0 || reader->numChannels <= 0)
+    if (reader == nullptr)
         return false;
 
     // Samples live in memory for good, so refuse anything that isn't a drum hit or a loop.
-    if (reader->sampleRate <= 0.0 || reader->lengthInSamples > (juce::int64) (maxSampleSeconds * reader->sampleRate))
+    juce::AudioBuffer<float> audio;
+    double rate = 0.0;
+
+    if (! readAll (*reader, maxSampleSeconds, audio, rate))
         return false;
 
-    const int numChannels = (int) juce::jmin ((juce::uint32) 2, reader->numChannels);
-    const int length = (int) reader->lengthInSamples;
-
-    juce::AudioBuffer<float> audio (numChannels, length);
-
-    if (! reader->read (audio.getArrayOfWritePointers(), numChannels, 0, length))
-        return false;
-
-    if (! setSample (slot, std::move (audio), reader->sampleRate))
-        return false;
-
-    slotPaths[(size_t) slot] = file.getFullPathName();
-    return true;
+    return setSample (slot, std::move (audio), rate, file.getFullPathName(), file.getFileName());
 }
 
-bool GlitchDrumProcessor::setSample (int slot, juce::AudioBuffer<float> audio, double sampleRate)
+void GlitchDrumProcessor::loadSampleAsync (int slot, const juce::File& file, std::function<void (bool)> onFinished)
+{
+    loadPool.addJob ([this, slot, file, callback = std::move (onFinished)]
+    {
+        const bool ok = loadSample (slot, file);
+
+        // Only the result crosses back to the message thread, never the processor itself, so the
+        // callback is safe even if the plugin is closed first (the editor guards its own pointer).
+        juce::MessageManager::callAsync ([ok, callback] { if (callback) callback (ok); });
+    });
+}
+
+bool GlitchDrumProcessor::setSample (int slot, juce::AudioBuffer<float> audio, double sampleRate,
+                                     const juce::String& path, const juce::String& name)
 {
     if (slot < 0 || slot >= numSlots || audio.getNumSamples() <= 0
         || audio.getNumChannels() <= 0 || sampleRate <= 0.0)
@@ -500,18 +550,58 @@ bool GlitchDrumProcessor::setSample (int slot, juce::AudioBuffer<float> audio, d
 
     auto built = std::make_shared<LoadedSample>();
     built->sampleRate = sampleRate;
+    built->path = path;
+    built->name = name.isNotEmpty() ? name : juce::File (path).getFileName();
+    built->flac = encodeFlac (audio, sampleRate);
     built->audio = std::move (audio);
-    std::shared_ptr<const LoadedSample> incoming = std::move (built);
 
+    install (slot, std::move (built));
+    return true;
+}
+
+void GlitchDrumProcessor::install (int slot, std::shared_ptr<const LoadedSample> sample)
+{
     {
         const juce::SpinLock::ScopedLockType lock (sampleLock);
-        pendingSamples[(size_t) slot].swap (incoming);
+        pendingSamples[(size_t) slot].swap (sample);
         sampleGeneration.fetch_add (1, std::memory_order_release);
     }
 
-    // `incoming` now holds the previous pending sample; it is destroyed here, outside the lock.
-    releaseRetiredSamples();
-    return true;
+    // `sample` now holds the previous pending one; it is released here, outside the lock. If the
+    // audio thread is still using it, it goes to the retire queue instead of being freed there.
+    {
+        const juce::ScopedLock lock (stateLock);
+        missingPaths[(size_t) slot] = {};
+    }
+
+    sampleRevision.fetch_add (1);
+}
+
+void GlitchDrumProcessor::clearSample (int slot)
+{
+    if (slot < 0 || slot >= numSlots)
+        return;
+
+    install (slot, nullptr);
+}
+
+void GlitchDrumProcessor::markMissing (int slot, const juce::String& path)
+{
+    {
+        const juce::ScopedLock lock (stateLock);
+        missingPaths[(size_t) slot] = path;
+    }
+
+    sampleRevision.fetch_add (1);
+}
+
+juce::String GlitchDrumProcessor::getMissingPath (int slot) const
+{
+    if (slot < 0 || slot >= numSlots)
+        return {};
+
+    const juce::ScopedLock lock (stateLock);
+    return missingPaths[(size_t) slot];
 }
 
 std::shared_ptr<const LoadedSample> GlitchDrumProcessor::getSample (int slot) const
@@ -561,37 +651,132 @@ void GlitchDrumProcessor::applyPreset (int index)
     currentPreset = index;
 }
 
+// Project format: a magic number, then a ValueTree in JUCE's binary form. Besides the parameters
+// it holds one SAMPLE node per pad with the audio itself (FLAC), so a project carries its
+// samples and still opens if the original files move. Projects saved by older builds (an XML
+// tree with the file paths) are still read.
 void GlitchDrumProcessor::getStateInformation (juce::MemoryBlock& destData)
 {
     auto state = apvts.copyState();
-    state.setProperty (juce::Identifier ("preset"), currentPreset, nullptr);
+    state.setProperty ("version", 2, nullptr);
+    state.setProperty ("preset", currentPreset, nullptr);
 
     for (int i = 0; i < numSlots; ++i)
-        state.setProperty (slotKey (i), slotPaths[(size_t) i], nullptr);
+    {
+        juce::ValueTree node (sampleNode);
+        node.setProperty ("slot", i, nullptr);
 
-    std::unique_ptr<juce::XmlElement> xml (state.createXml());
-    copyXmlToBinary (*xml, destData);
+        if (const auto sample = getSample (i))
+        {
+            node.setProperty ("path", sample->path, nullptr);
+            node.setProperty ("name", sample->name, nullptr);
+            node.setProperty ("flac", sample->flac, nullptr);
+        }
+        else if (const auto missing = getMissingPath (i); missing.isNotEmpty())
+        {
+            node.setProperty ("path", missing, nullptr);   // keep the reference so it can be relinked
+        }
+        else
+        {
+            continue;
+        }
+
+        state.appendChild (node, nullptr);
+    }
+
+    juce::MemoryOutputStream out (destData, false);
+    out.writeInt ((int) stateMagic);
+    state.writeToStream (out);
 }
 
 void GlitchDrumProcessor::setStateInformation (const void* data, int sizeInBytes)
 {
-    std::unique_ptr<juce::XmlElement> xml (getXmlFromBinary (data, sizeInBytes));
+    juce::ValueTree state;
+    bool legacy = false;
 
-    if (xml == nullptr || ! xml->hasTagName (apvts.state.getType()))
+    if (auto xml = getXmlFromBinary (data, sizeInBytes))
+    {
+        if (! xml->hasTagName (apvts.state.getType()))
+            return;
+
+        state = juce::ValueTree::fromXml (*xml);
+        legacy = true;
+    }
+    else
+    {
+        juce::MemoryInputStream in (data, (size_t) juce::jmax (0, sizeInBytes), false);
+
+        if (in.getDataSize() < 4 || (juce::uint32) in.readInt() != stateMagic)
+            return;
+
+        state = juce::ValueTree::readFromStream (in);
+    }
+
+    if (! state.isValid() || state.getType() != apvts.state.getType())
         return;
 
-    const auto state = juce::ValueTree::fromXml (*xml);
+    // The sample nodes are ours, not the parameters': take them out before the tree goes in.
+    std::vector<juce::ValueTree> sampleNodes;
+    for (int i = state.getNumChildren(); --i >= 0;)
+        if (state.getChild (i).hasType (sampleNode))
+        {
+            sampleNodes.push_back (state.getChild (i));
+            state.removeChild (i, nullptr);
+        }
+
     apvts.replaceState (state);
 
     currentPreset = juce::jlimit (0, (int) std::size (presets) - 1,
-                                  (int) state.getProperty (juce::Identifier ("preset"), 0));
+                                  (int) state.getProperty ("preset", 0));
 
     for (int i = 0; i < numSlots; ++i)
-    {
-        const auto path = state.getProperty (slotKey (i)).toString();
+        clearSample (i);
 
-        if (path.isNotEmpty())
-            loadSample (i, juce::File (path));
+    auto restoreFromPath = [this] (int slot, const juce::String& path)
+    {
+        if (path.isNotEmpty() && ! loadSample (slot, juce::File (path)))
+            markMissing (slot, path);
+    };
+
+    if (legacy)
+    {
+        for (int i = 0; i < numSlots; ++i)
+            restoreFromPath (i, state.getProperty (juce::Identifier ("slot" + juce::String (i))).toString());
+
+        return;
+    }
+
+    for (const auto& node : sampleNodes)
+    {
+        const int slot = node.getProperty ("slot", -1);
+
+        if (slot < 0 || slot >= numSlots)
+            continue;
+
+        const auto path = node.getProperty ("path").toString();
+        const auto* blob = node.getProperty ("flac").getBinaryData();
+
+        juce::AudioBuffer<float> audio;
+        double rate = 0.0;
+
+        if (blob != nullptr && blob->getSize() > 0 && decodeFlac (*blob, maxSampleSeconds, audio, rate))
+        {
+            auto sample = std::make_shared<LoadedSample>();
+            sample->sampleRate = rate;
+            sample->path = path;
+            sample->name = node.getProperty ("name").toString();
+            sample->flac = *blob;     // already encoded: no need to do it again
+            sample->audio = std::move (audio);
+
+            if (sample->name.isEmpty())
+                sample->name = juce::File (path).getFileName();
+
+            install (slot, std::move (sample));
+        }
+        else
+        {
+            restoreFromPath (slot, path);   // no usable embedded audio: try the original file
+        }
     }
 }
 

@@ -78,6 +78,7 @@ target_compile_definitions(AncientGlitchTests PRIVATE
     JUCE_WEB_BROWSER=0
     JUCE_USE_CURL=0
     JUCE_STANDALONE_APPLICATION=1
+    JUCE_MODAL_LOOPS_PERMITTED=1   # the async-load test runs the message loop for a moment
     JucePlugin_Name="Ancient Glitch"
 )
 target_link_libraries(AncientGlitchTests PRIVATE

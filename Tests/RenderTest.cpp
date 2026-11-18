@@ -516,6 +516,190 @@ void testSampleLifetime()
 }
 
 //==============================================================================
+juce::File writeWavFile (const juce::String& name, const juce::AudioBuffer<float>& audio, double rate)
+{
+    auto file = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("ancient-glitch-tests").getChildFile (name);
+    file.getParentDirectory().createDirectory();
+    file.deleteFile();
+
+    juce::WavAudioFormat wav;
+    std::unique_ptr<juce::AudioFormatWriter> writer (
+        wav.createWriterFor (new juce::FileOutputStream (file), rate, (unsigned int) audio.getNumChannels(), 24, {}, 0));
+    writer->writeFromAudioSampleBuffer (audio, 0, audio.getNumSamples());
+    return file;
+}
+
+juce::MemoryBlock stateOf (GlitchDrumProcessor& proc)
+{
+    juce::MemoryBlock block;
+    proc.getStateInformation (block);
+    return block;
+}
+
+void testPersistence()
+{
+    std::printf ("Saving and loading projects\n");
+
+    const std::vector<Event> events { { 0, 36 }, { 6000, 39, 90 }, { 20000, 36, 50 } };
+
+    // 1. A project carries its samples: the original files need not exist.
+    juce::MemoryBlock saved;
+    Audio original;
+    {
+        GlitchDrumProcessor proc;
+        proc.setSample (0, kickSample(), 44100.0, "/nonexistent/folder/kick.wav", "kick.wav");
+        proc.setSample (3, sineSample (700.0, 44100.0, 0.2), 44100.0, "/nonexistent/folder/tone.wav", "tone.wav");
+        proc.applyPreset (4);
+        setParam (proc, "pitch", 3.0f);
+        setParam (proc, "slice", 33.0f);
+        setParam (proc, "bits", 16.0f);   // at low bit depths the crusher turns a 1e-7 rounding difference into a whole step
+        saved = stateOf (proc);
+        original = render (proc, 256, 36000, events);
+    }
+
+    GlitchDrumProcessor restored;
+    restored.setStateInformation (saved.getData(), (int) saved.getSize());
+
+    check (restored.getSample (0) != nullptr && restored.getSample (3) != nullptr, "samples come back from the project alone");
+    check (restored.getSample (0) != nullptr && restored.getSample (0)->name == "kick.wav"
+               && restored.getSample (0)->path == "/nonexistent/folder/kick.wav",
+           "with their names and original paths");
+    check (restored.getMissingPath (0).isEmpty(), "and are not reported missing");
+    check (restored.getSample (1) == nullptr, "empty pads stay empty");
+    check (std::abs (restored.apvts.getRawParameterValue ("pitch")->load() - 3.0f) < 1.0e-4f
+               && std::abs (restored.apvts.getRawParameterValue ("slice")->load() - 33.0f) < 0.05f
+               && restored.getCurrentPreset() == 4,
+           "parameters and preset come back");
+
+    const auto again = render (restored, 256, 36000, events);
+    double worst = 0.0;
+    for (size_t i = 0; i < original.left.size(); ++i)
+        worst = std::max (worst, (double) std::abs (original.left[i] - again.left[i]));
+    check (worst < 1.0e-4, fmt ("a restored project sounds the same (worst difference %.7f)", worst));
+
+    const size_t raw = (size_t) (kickSample().getNumSamples() + sineSample (700.0, 44100.0, 0.2).getNumSamples()) * 4;
+    check (saved.getSize() < raw, fmt ("the embedded audio is compressed (%.0f bytes saved, %.0f raw)", (double) saved.getSize(), (double) raw));
+
+    // Saving what was just loaded must not grow or change the project.
+    auto second = stateOf (restored);
+    GlitchDrumProcessor third;
+    third.setStateInformation (second.getData(), (int) second.getSize());
+    auto fourth = stateOf (third);
+    check (second.getSize() == saved.getSize() && fourth.getSize() == saved.getSize(),
+           fmt ("save, load, save again: same size (%.0f bytes)", (double) fourth.getSize()));
+
+    // 2. Loading a project into a processor that already has samples replaces them.
+    {
+        GlitchDrumProcessor empty;
+        const auto emptyState = stateOf (empty);
+        restored.setStateInformation (emptyState.getData(), (int) emptyState.getSize());
+        check (restored.getSample (0) == nullptr && restored.getSample (3) == nullptr, "loading a project replaces the current samples");
+    }
+
+    // 3. Projects from older builds: an XML tree with file paths.
+    {
+        const auto tone = sineSample (900.0, 44100.0, 0.2);
+        const auto file = writeWavFile ("legacy-tone.wav", tone, 44100.0);
+
+        GlitchDrumProcessor maker;
+        auto tree = maker.apvts.copyState();
+        tree.setProperty ("slot0", file.getFullPathName(), nullptr);
+        tree.setProperty ("slot1", "/nonexistent/old/snare.wav", nullptr);
+        tree.setProperty ("preset", 2, nullptr);
+        std::unique_ptr<juce::XmlElement> xml (tree.createXml());
+        juce::MemoryBlock legacy;
+        juce::AudioProcessor::copyXmlToBinary (*xml, legacy);
+
+        GlitchDrumProcessor proc;
+        proc.setStateInformation (legacy.getData(), (int) legacy.getSize());
+
+        check (proc.getSample (0) != nullptr && proc.getSample (0)->name == "legacy-tone.wav", "an older project's sample loads from its path");
+        check (proc.getSample (1) == nullptr && proc.getMissingPath (1) == "/nonexistent/old/snare.wav",
+               "a file that has gone is reported missing, with its path");
+        check (proc.getCurrentPreset() == 2, "and its preset is kept");
+
+        const auto a = render (proc, 256, 4800, { { 0, 37 } });
+        check (peakOf (a.left) == 0.0, "a missing pad plays nothing");
+
+        // The reference to the missing file survives another save, so it can be relinked later.
+        const auto resaved = stateOf (proc);
+        GlitchDrumProcessor next;
+        next.setStateInformation (resaved.getData(), (int) resaved.getSize());
+        check (next.getMissingPath (1) == "/nonexistent/old/snare.wav" && next.getSample (0) != nullptr,
+               "the missing path is kept when the project is saved again");
+
+        // Relinking replaces the marker.
+        next.setSample (1, kickSample(), 44100.0, "/new/snare.wav", "snare.wav");
+        check (next.getMissingPath (1).isEmpty(), "loading a sample clears the missing marker");
+    }
+
+    // 4. Damaged state must not crash or leave the plugin unusable.
+    {
+        GlitchDrumProcessor proc;
+        proc.setStateInformation (saved.getData(), (int) saved.getSize());
+
+        juce::Random rng (7);
+        for (int i = 0; i < 200; ++i)
+        {
+            juce::MemoryBlock junk;
+            junk.setSize ((size_t) rng.nextInt (200));
+            for (size_t b = 0; b < junk.getSize(); ++b)
+                junk[b] = (char) rng.nextInt (256);
+            proc.setStateInformation (junk.getData(), (int) junk.getSize());
+        }
+        check (proc.getSample (0) != nullptr, "random bytes are ignored and leave the project alone");
+
+        for (size_t cut = 0; cut < saved.getSize(); cut += saved.getSize() / 40 + 1)
+            proc.setStateInformation (saved.getData(), (int) cut);
+
+        for (int i = 0; i < 200; ++i)    // a few corrupted bytes anywhere in a good project
+        {
+            auto damaged = saved;
+            for (int k = 0; k < 4; ++k)
+                damaged[(size_t) rng.nextInt ((int) damaged.getSize())] = (char) rng.nextInt (256);
+            proc.setStateInformation (damaged.getData(), (int) damaged.getSize());
+        }
+
+        proc.setStateInformation (nullptr, 0);
+        const auto a = render (proc, 256, 4800, { { 0, 36 } });
+        check (allFinite (a.left), "truncated and corrupted projects load without crashing");
+    }
+
+    // 5. The length cap.
+    {
+        GlitchDrumProcessor proc;
+        proc.setSample (0, kickSample(), 44100.0, "kick.wav", "kick.wav");
+
+        const auto tooLong = writeWavFile ("too-long.wav", sineSample (200.0, 8000.0, 61.0), 8000.0);
+        const auto fine = writeWavFile ("ten-seconds.wav", sineSample (200.0, 8000.0, 10.0), 8000.0);
+
+        check (! proc.loadSample (0, tooLong) && proc.getSample (0)->name == "kick.wav", "a 61 s file is refused and the pad keeps its sample");
+        check (proc.loadSample (1, fine), "a 10 s file loads");
+        check (! proc.loadSample (2, juce::File ("/nonexistent/nothing.wav")), "a missing file is refused");
+    }
+
+    // 6. Background loading: the pad fills in, and the callback arrives on this (message) thread.
+    {
+        GlitchDrumProcessor proc;
+        proc.setSample (0, kickSample(), 44100.0, "kick.wav", "kick.wav");
+        const auto good = writeWavFile ("async-tone.wav", sineSample (300.0, 44100.0, 0.5), 44100.0);
+
+        const auto revisionBefore = proc.getSampleRevision();
+        int result = -1;
+        proc.loadSampleAsync (1, good, [&result] (bool ok) { result = ok ? 1 : 0; });
+        proc.loadSampleAsync (0, juce::File ("/nonexistent/nothing.wav"), [&result] (bool ok) { result = ok ? 11 : 10; });
+
+        for (int waited = 0; waited < 5000 && result != 10; waited += 20)
+            juce::MessageManager::getInstance()->runDispatchLoopUntil (20);
+
+        check (result == 10, "the callbacks arrive, the second one reporting failure");
+        check (proc.getSample (1) != nullptr && proc.getSample (1)->name == "async-tone.wav", "the pad fills in from the background load");
+        check (proc.getSample (0)->name == "kick.wav", "a failed load leaves the pad alone");
+        check (proc.getSampleRevision() != revisionBefore, "the UI is told something changed");
+    }
+}
+
+//==============================================================================
 void writeWav (const juce::File& file, const Audio& a)
 {
     file.deleteFile();
@@ -578,6 +762,7 @@ int main (int argc, char** argv)
     testPresets();
     testTailAndLayouts();
     testSampleLifetime();
+    testPersistence();
 
     std::printf ("\n%d check%s failed\n", failures, failures == 1 ? "" : "s");
     return failures == 0 ? 0 : 1;
