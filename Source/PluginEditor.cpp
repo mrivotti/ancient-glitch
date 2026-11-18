@@ -6,6 +6,7 @@ namespace
 {
     const juce::String audioWildcards  = "*.wav;*.aif;*.aiff;*.flac;*.mp3;*.ogg";
     const juce::String audioExtensions = "wav;aif;aiff;flac;mp3;ogg";
+    constexpr float padClickVelocity = 0.8f;
 
     juce::String noteNameFor (int note)
     {
@@ -91,10 +92,34 @@ void SamplePad::paint (juce::Graphics& g)
     g.drawText (file.isEmpty() ? "empty" : file, text, juce::Justification::centredLeft, true);
 }
 
-void SamplePad::mouseDown (const juce::MouseEvent&)
+void SamplePad::mouseDown (const juce::MouseEvent& e)
 {
     if (onClicked)
         onClicked (slot);
+
+    if (e.mods.isPopupMenu())
+    {
+        if (onContextMenu)
+            onContextMenu (slot);
+
+        return;
+    }
+
+    pressed = true;
+
+    if (onPressed)
+        onPressed (slot);
+}
+
+void SamplePad::mouseUp (const juce::MouseEvent&)
+{
+    if (! pressed)
+        return;
+
+    pressed = false;
+
+    if (onReleased)
+        onReleased (slot);
 }
 
 bool SamplePad::isInterestedInFileDrag (const juce::StringArray& files)
@@ -171,6 +196,12 @@ GlitchDrumEditor::GlitchDrumEditor (GlitchDrumProcessor& p)
     loadButton.setColour (juce::TextButton::textColourOnId, textColour);
     loadButton.onClick = [this] { chooseSample(); };
 
+    clearButton.setColour (juce::TextButton::buttonColourId, boxColour.brighter (0.05f));
+    clearButton.setColour (juce::TextButton::buttonOnColourId, glitchColour.withAlpha (0.25f));
+    clearButton.setColour (juce::TextButton::textColourOffId, glitchColour);
+    clearButton.setColour (juce::TextButton::textColourOnId, textColour);
+    clearButton.onClick = [this] { removeSlot (selectedSlot); };
+
     // Themed keyboard, showing only the pad range.
     keyboard.setAvailableRange (GlitchDrumProcessor::baseNote,
                                 GlitchDrumProcessor::baseNote + GlitchDrumProcessor::numSlots - 1);
@@ -185,6 +216,12 @@ GlitchDrumEditor::GlitchDrumEditor (GlitchDrumProcessor& p)
     {
         auto pad = std::make_unique<SamplePad> (i);
         pad->onClicked = [this] (int slot) { selectSlot (slot); };
+        pad->onContextMenu = [this] (int slot) { showPadMenu (slot); };
+
+        // Pads play through the same keyboard state as the on-screen keys, so a click is an
+        // ordinary note-on as far as the engine is concerned.
+        pad->onPressed  = [this] (int slot) { glitchProcessor.keyboardState.noteOn (1, GlitchDrumProcessor::baseNote + slot, padClickVelocity); };
+        pad->onReleased = [this] (int slot) { glitchProcessor.keyboardState.noteOff (1, GlitchDrumProcessor::baseNote + slot, 0.0f); };
         pad->onFileDropped = [this] (int slot, const juce::File& file) { loadFileIntoSlot (slot, file); };
         addAndMakeVisible (*pad);
         pads.push_back (std::move (pad));
@@ -192,7 +229,8 @@ GlitchDrumEditor::GlitchDrumEditor (GlitchDrumProcessor& p)
 
     for (auto* c : { static_cast<juce::Component*> (&titleBox), static_cast<juce::Component*> (&presetLabel),
                      static_cast<juce::Component*> (&presetBox), static_cast<juce::Component*> (&sampleLabel),
-                     static_cast<juce::Component*> (&loadButton), static_cast<juce::Component*> (&mainPage),
+                     static_cast<juce::Component*> (&loadButton), static_cast<juce::Component*> (&clearButton),
+                     static_cast<juce::Component*> (&mainPage),
                      static_cast<juce::Component*> (&stutterPage), static_cast<juce::Component*> (&crushPage),
                      static_cast<juce::Component*> (&chaosPage), static_cast<juce::Component*> (&keyboard),
                      static_cast<juce::Component*> (&scanlines) })
@@ -262,6 +300,8 @@ void GlitchDrumEditor::resized()
     // Sample name and load button.
     auto sampleRow = area.removeFromTop (34);
     loadButton.setBounds (sampleRow.removeFromRight (130).reduced (0, 2));
+    sampleRow.removeFromRight (8);
+    clearButton.setBounds (sampleRow.removeFromRight (110).reduced (0, 2));
     sampleLabel.setBounds (sampleRow.reduced (8, 0));
 
     area.removeFromTop (gap - 4);
@@ -358,23 +398,55 @@ void GlitchDrumEditor::timerCallback()
 //==============================================================================
 void GlitchDrumEditor::chooseSample()
 {
+    const int slot = selectedSlot;   // the pad that was selected when LOAD was pressed
     chooser = std::make_unique<juce::FileChooser> ("Choose a sample", juce::File(), audioWildcards);
 
     chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
-                          [this] (const juce::FileChooser& fc)
+                          [this, slot] (const juce::FileChooser& fc)
                           {
                               const auto file = fc.getResult();
 
                               if (file.existsAsFile())
-                                  loadFileIntoSlot (selectedSlot, file);
+                                  loadFileIntoSlot (slot, file);
                           });
+}
+
+void GlitchDrumEditor::removeSlot (int slot)
+{
+    glitchProcessor.removeSample (slot);
+    refreshFromProcessor();
+}
+
+void GlitchDrumEditor::showPadMenu (int slot)
+{
+    const bool hasSomething = glitchProcessor.getSample (slot) != nullptr
+                              || glitchProcessor.getMissingPath (slot).isNotEmpty();
+
+    juce::PopupMenu menu;
+    menu.addItem (1, "Load sample...");
+    menu.addItem (2, "Remove sample", hasSomething);
+
+    menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (pads[(size_t) slot].get()),
+                        [safe = juce::Component::SafePointer<GlitchDrumEditor> (this), slot] (int choice)
+                        {
+                            if (safe == nullptr)
+                                return;
+
+                            if (choice == 1)
+                                safe->chooseSample();
+                            else if (choice == 2)
+                                safe->removeSlot (slot);
+                        });
 }
 
 void GlitchDrumEditor::selectSlot (int slot)
 {
+    // Pads are played by clicking, so this runs on every hit: don't redo the waveform for the same pad.
+    if (slot == selectedSlot)
+        return;
+
     selectedSlot = slot;
-    showSelectedSlot();
-    refreshPads();
+    refreshFromProcessor();
 }
 
 void GlitchDrumEditor::loadFileIntoSlot (int slot, const juce::File& file)
@@ -398,7 +470,8 @@ void GlitchDrumEditor::loadFileIntoSlot (int slot, const juce::File& file)
                 return;
             }
 
-            safe->selectSlot (slot);
+            safe->selectedSlot = slot;
+            safe->refreshFromProcessor();
         });
 }
 
@@ -416,6 +489,7 @@ void GlitchDrumEditor::showSelectedSlot()
     const auto missing = glitchProcessor.getMissingPath (selectedSlot);
 
     thumbnail.clear();
+    clearButton.setEnabled (sample != nullptr || missing.isNotEmpty());
 
     if (sample != nullptr)
     {

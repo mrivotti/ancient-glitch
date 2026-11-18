@@ -1,6 +1,7 @@
 // Offline tests. They drive the real processor with synthetic samples, no host needed.
 //
 //   AncientGlitchTests                   run every check (exit code = number of failed checks > 0 ? 1 : 0)
+//   AncientGlitchTests --snapshot=file.png   draw the editor to a PNG instead of running the checks
 //   AncientGlitchTests --dump-wavs=dir   also write a few rendered scenarios to WAV files, for listening
 //
 // Build: cmake --build build --target AncientGlitchTests
@@ -699,6 +700,99 @@ void testPersistence()
     }
 }
 
+struct ChangeCounter : juce::AudioProcessorListener
+{
+    int stateChanges = 0;
+    void audioProcessorParameterChanged (juce::AudioProcessor*, int, float) override {}
+    void audioProcessorChanged (juce::AudioProcessor*, const ChangeDetails& d) override
+    {
+        if (d.nonParameterStateChanged)
+            ++stateChanges;
+    }
+};
+
+void testPadsAndRemoval()
+{
+    std::printf ("Playing and removing pads\n");
+
+    {
+        // Clicking a pad in the editor presses a note on the shared keyboard state.
+        GlitchDrumProcessor viaKeyboard, viaMidi;
+        viaKeyboard.setSample (0, kickSample(), 44100.0);
+        viaMidi.setSample (0, kickSample(), 44100.0);
+
+        viaKeyboard.keyboardState.noteOn (1, 36, 0.8f);
+        const auto a = render (viaKeyboard, 256, 12000, {});
+        const auto b = render (viaMidi, 256, 12000, { { 0, 36, 102 } });
+        check (peakOf (a.left) > 0.1 && a.left == b.left, "a pad click plays the same as a MIDI note-on at velocity 0.8");
+
+        viaKeyboard.keyboardState.noteOff (1, 36, 0.0f);   // what releasing the mouse does
+        const auto c = process (viaKeyboard, 256, 12000, 4800, {});
+        check (peakOf (c.left) < 1.0, "and releasing it is harmless (one-shot pads ignore note-offs)");
+    }
+
+    GlitchDrumProcessor proc;
+    ChangeCounter changes;
+    proc.addListener (&changes);
+
+    proc.setSample (0, kickSample(), 44100.0, "kick.wav", "kick.wav");
+    proc.setSample (1, sineSample (700.0, 44100.0, 0.2), 44100.0, "tone.wav", "tone.wav");
+    check (changes.stateChanges == 0, "installing a sample from code does not touch the host's dirty flag");
+
+    const auto revision = proc.getSampleRevision();
+    proc.removeSample (0);
+    check (proc.getSample (0) == nullptr && proc.getSample (1) != nullptr, "removing a sample empties only that pad");
+    check (proc.getSampleRevision() != revision, "and tells the UI");
+    check (changes.stateChanges == 1, "and marks the project changed in the host");
+
+    const auto a = render (proc, 256, 12000, { { 0, 36 } });
+    const auto b = render (proc, 256, 12000, { { 0, 37 } });
+    check (peakOf (a.left) == 0.0 && peakOf (b.left) > 0.05, "the removed pad is silent, the other still plays");
+
+    const auto saved = stateOf (proc);
+    GlitchDrumProcessor restored;
+    restored.setStateInformation (saved.getData(), (int) saved.getSize());
+    check (restored.getSample (0) == nullptr && restored.getSample (1) != nullptr, "a project saved after removing comes back without it");
+
+    // A pad marked missing can be removed too, and then the reference is gone from the project.
+    {
+        GlitchDrumProcessor maker;
+        auto tree = maker.apvts.copyState();
+        tree.setProperty ("slot2", "/nonexistent/gone.wav", nullptr);
+        std::unique_ptr<juce::XmlElement> xml (tree.createXml());
+        juce::MemoryBlock legacy;
+        juce::AudioProcessor::copyXmlToBinary (*xml, legacy);
+
+        GlitchDrumProcessor p;
+        ChangeCounter c;
+        p.addListener (&c);
+        p.setStateInformation (legacy.getData(), (int) legacy.getSize());
+        check (p.getMissingPath (2).isNotEmpty() && c.stateChanges == 0, "restoring a project does not mark it changed");
+
+        p.removeSample (2);
+        const auto after = stateOf (p);
+        GlitchDrumProcessor q;
+        q.setStateInformation (after.getData(), (int) after.getSize());
+        check (p.getMissingPath (2).isEmpty() && q.getMissingPath (2).isEmpty(), "removing a missing pad clears the reference for good");
+    }
+
+    // Loading from the UI marks the project changed, but only when it worked.
+    {
+        const auto good = writeWavFile ("dirty-tone.wav", sineSample (300.0, 44100.0, 0.3), 44100.0);
+        const int before = changes.stateChanges;
+        int done = 0;
+        proc.loadSampleAsync (4, good, [&done] (bool) { ++done; });
+        proc.loadSampleAsync (5, juce::File ("/nonexistent/nothing.wav"), [&done] (bool) { ++done; });
+
+        for (int waited = 0; waited < 5000 && done < 2; waited += 20)
+            juce::MessageManager::getInstance()->runDispatchLoopUntil (20);
+
+        check (changes.stateChanges == before + 1, "a successful load marks the project changed, a failed one does not");
+    }
+
+    proc.removeListener (&changes);
+}
+
 //==============================================================================
 void writeWav (const juce::File& file, const Audio& a)
 {
@@ -736,6 +830,33 @@ void dumpWavs (const juce::File& dir)
     scenario ("tone-1k-clean", [] (auto&) {}, { { 0, 37 } }, 48000);
     scenario ("tone-1k-up-7", [] (auto& p) { setParam (p, "pitch", 7.0f); }, { { 0, 37 } }, 48000);
 }
+
+// Draws the editor to a PNG, to check the layout without a host. Pads C1 and F1 hold samples
+// and one pad is marked missing, the way an older project would leave it.
+int runSnapshot (const juce::File& file)
+{
+    GlitchDrumProcessor proc;
+
+    GlitchDrumProcessor maker;
+    auto tree = maker.apvts.copyState();
+    tree.setProperty ("slot9", "/music/gone/old-snare.wav", nullptr);
+    std::unique_ptr<juce::XmlElement> xml (tree.createXml());
+    juce::MemoryBlock legacy;
+    juce::AudioProcessor::copyXmlToBinary (*xml, legacy);
+    proc.setStateInformation (legacy.getData(), (int) legacy.getSize());
+
+    proc.setSample (0, kickSample(), 44100.0, "/music/kicks/deep-kick-01.wav", "deep-kick-01.wav");
+    proc.setSample (5, sineSample (300.0, 44100.0, 0.5), 44100.0, "/music/tones/sine.wav", "sine.wav");
+
+    std::unique_ptr<juce::AudioProcessorEditor> editor (proc.createEditor());
+    juce::MessageManager::getInstance()->runDispatchLoopUntil (100);
+
+    const auto image = editor->createComponentSnapshot (editor->getLocalBounds());
+    file.deleteFile();
+    juce::PNGImageFormat png;
+    std::unique_ptr<juce::FileOutputStream> out (file.createOutputStream());
+    return out != nullptr && png.writeImageToStream (image, *out) ? 0 : 1;
+}
 } // namespace
 
 //==============================================================================
@@ -753,6 +874,13 @@ int main (int argc, char** argv)
         }
     }
 
+    for (int i = 1; i < argc; ++i)
+    {
+        const juce::String arg (argv[i]);
+        if (arg.startsWith ("--snapshot="))
+            return runSnapshot (juce::File::getCurrentWorkingDirectory().getChildFile (arg.fromFirstOccurrenceOf ("=", false, false)));
+    }
+
     testBasics();
     testBlockSizeIndependence();
     testChaosIsReproducible();
@@ -763,6 +891,7 @@ int main (int argc, char** argv)
     testTailAndLayouts();
     testSampleLifetime();
     testPersistence();
+    testPadsAndRemoval();
 
     std::printf ("\n%d check%s failed\n", failures, failures == 1 ? "" : "s");
     return failures == 0 ? 0 : 1;
