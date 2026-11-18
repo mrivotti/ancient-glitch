@@ -93,6 +93,7 @@ If the plugin doesn't appear, rescan. If it still doesn't show, check the DAW's 
 - Pads have a fixed MIDI mapping. You can't change a pad's note yet.
 - Glitch controls apply to every pad. There are no per-pad settings.
 - Embedded samples make projects bigger (roughly half the size of the 24-bit audio). Float samples above full scale are clipped when saved.
+- Pitching up (or playing a high-rate sample) is low-passed at the output's Nyquist so it doesn't alias. Beyond roughly four times the playback rate the filter is gentler, so very extreme shifts can still let a little through.
 - Presets are a UI dropdown. They don't appear in the DAW's own preset list.
 - Only the first file is used when several are dropped.
 - The AU target builds, but it hasn't been tested in a host.

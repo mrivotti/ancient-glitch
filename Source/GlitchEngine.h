@@ -1,5 +1,6 @@
 #pragma once
 
+#include "DspUtils.h"
 #include "Parameters.h"
 #include "SampleBank.h"
 #include <array>
@@ -39,6 +40,7 @@ private:
         bool stuttering = false;
         double playPos = 0.0;       // in source samples, relative to regionStart
         double increment = 1.0;     // source samples advanced per output sample
+        dsp::AntiAliasKernel antiAlias;   // low-pass for increment > 1, else untouched
         double regionStart = 0.0;
         double regionLength = 0.0;
         double windowLength = 0.0;
