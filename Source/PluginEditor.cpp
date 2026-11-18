@@ -20,7 +20,7 @@ namespace
         g.setColour (boxOutline.interpolatedWith (accent, 0.15f + 0.6f * strength));
         ancient::theme::outlineSurface (g, b, 1.0f);
 
-        if (ancient::theme::skin().radius > 0.0f)   // brackets suit square corners only
+        if (! ancient::theme::squareCorners())   // brackets suit square corners only
             return;
 
         g.setColour (accent.withAlpha (0.45f + 0.55f * strength));
