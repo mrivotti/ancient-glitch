@@ -44,6 +44,10 @@ juce_generate_juce_header(AncientGlitch)
 target_sources(AncientGlitch PRIVATE
     Source/PluginProcessor.cpp
     Source/PluginEditor.cpp
+    Source/Parameters.cpp
+    Source/SampleBank.cpp
+    Source/SampleCodec.cpp
+    Source/GlitchEngine.cpp
 )
 
 target_compile_definitions(AncientGlitch PUBLIC
@@ -73,6 +77,10 @@ target_sources(AncientGlitchTests PRIVATE
     Tests/RenderTest.cpp
     Source/PluginProcessor.cpp
     Source/PluginEditor.cpp
+    Source/Parameters.cpp
+    Source/SampleBank.cpp
+    Source/SampleCodec.cpp
+    Source/GlitchEngine.cpp
 )
 target_compile_definitions(AncientGlitchTests PRIVATE
     JUCE_WEB_BROWSER=0
