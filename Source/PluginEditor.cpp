@@ -40,11 +40,12 @@ SamplePad::SamplePad (int slotIndex) : slot (slotIndex)
 {
 }
 
-void SamplePad::setInfo (const juce::String& noteName, const juce::String& fileName, bool selected)
+void SamplePad::setInfo (const juce::String& noteName, const juce::String& fileName, bool selected, bool missing)
 {
     note = noteName;
     file = fileName;
     isSelected = selected;
+    isMissing = missing;
     repaint();
 }
 
@@ -79,6 +80,13 @@ void SamplePad::paint (juce::Graphics& g)
     g.drawText (note, top, juce::Justification::centredLeft, false);
 
     g.setFont (mono (11.0f, false));
+    if (isMissing)
+    {
+        g.setColour (glitchColour);
+        g.drawText ("MISSING " + file, text, juce::Justification::centredLeft, true);
+        return;
+    }
+
     g.setColour (file.isEmpty() ? boxOutline.brighter (0.6f) : textColour.withAlpha (0.85f));
     g.drawText (file.isEmpty() ? "empty" : file, text, juce::Justification::centredLeft, true);
 }
@@ -196,8 +204,7 @@ GlitchDrumEditor::GlitchDrumEditor (GlitchDrumProcessor& p)
 
     startTimerHz (30);
 
-    showSelectedSlot();
-    refreshPads();
+    refreshFromProcessor();
 
     // Set the size last: this triggers resized(), which needs all controls created.
     setSize (1040, 760);
@@ -325,6 +332,10 @@ void GlitchDrumEditor::timerCallback()
 {
     glitchProcessor.releaseRetiredSamples();
 
+    // A project was loaded, or a background load finished: bring the pads and waveform up to date.
+    if (glitchProcessor.getSampleRevision() != lastRevision)
+        refreshFromProcessor();
+
     for (int i = 0; i < GlitchDrumProcessor::numSlots; ++i)
     {
         const auto index = (size_t) i;
@@ -368,32 +379,61 @@ void GlitchDrumEditor::selectSlot (int slot)
 
 void GlitchDrumEditor::loadFileIntoSlot (int slot, const juce::File& file)
 {
-    if (! glitchProcessor.loadSample (slot, file))
-    {
-        sampleLabel.setText ("Could not read " + file.getFileName(), juce::dontSendNotification);
-        return;
-    }
+    sampleLabel.setText ("Loading " + file.getFileName() + "...", juce::dontSendNotification);
 
-    selectedSlot = slot;
+    // Decoding happens off the message thread, so a long mp3 can't freeze the window.
+    glitchProcessor.loadSampleAsync (slot, file,
+        [safe = juce::Component::SafePointer<GlitchDrumEditor> (this), slot, file] (bool ok)
+        {
+            if (safe == nullptr)
+                return;
+
+            if (! ok)
+            {
+                safe->showSelectedSlot();
+                safe->sampleLabel.setText ("Could not read " + file.getFileName()
+                                               + " (unsupported, or longer than "
+                                               + juce::String ((int) GlitchDrumProcessor::maxSampleSeconds) + " s)",
+                                           juce::dontSendNotification);
+                return;
+            }
+
+            safe->selectSlot (slot);
+        });
+}
+
+void GlitchDrumEditor::refreshFromProcessor()
+{
+    lastRevision = glitchProcessor.getSampleRevision();
     showSelectedSlot();
     refreshPads();
 }
 
 void GlitchDrumEditor::showSelectedSlot()
 {
-    const auto path = glitchProcessor.getSlotPath (selectedSlot);
     const auto note = noteNameFor (GlitchDrumProcessor::baseNote + selectedSlot);
+    const auto sample = glitchProcessor.getSample (selectedSlot);
+    const auto missing = glitchProcessor.getMissingPath (selectedSlot);
 
-    if (path.isEmpty())
+    thumbnail.clear();
+
+    if (sample != nullptr)
     {
-        thumbnail.clear();
-        sampleLabel.setText (note + ": empty", juce::dontSendNotification);
+        sampleLabel.setText (note + ": " + sample->name, juce::dontSendNotification);
+
+        // The waveform comes from the audio in memory, so it is right even if the file has moved.
+        thumbnail.reset (sample->audio.getNumChannels(), sample->sampleRate, sample->audio.getNumSamples());
+        thumbnail.addBlock (0, sample->audio, 0, sample->audio.getNumSamples());
+    }
+    else if (missing.isNotEmpty())
+    {
+        sampleLabel.setText (note + ": MISSING " + juce::File (missing).getFileName()
+                                 + " - press LOAD to choose it again",
+                             juce::dontSendNotification);
     }
     else
     {
-        const juce::File file (path);
-        sampleLabel.setText (note + ": " + file.getFileName(), juce::dontSendNotification);
-        thumbnail.setSource (new juce::FileInputSource (file));  // thumbnail takes ownership
+        sampleLabel.setText (note + ": empty", juce::dontSendNotification);
     }
 
     repaint();
@@ -403,9 +443,13 @@ void GlitchDrumEditor::refreshPads()
 {
     for (int i = 0; i < GlitchDrumProcessor::numSlots; ++i)
     {
-        const auto path = glitchProcessor.getSlotPath (i);
-        pads[(size_t) i]->setInfo (noteNameFor (GlitchDrumProcessor::baseNote + i),
-                                   path.isEmpty() ? juce::String() : juce::File (path).getFileName(),
-                                   i == selectedSlot);
+        const auto sample = glitchProcessor.getSample (i);
+        const auto missing = glitchProcessor.getMissingPath (i);
+
+        const auto name = sample != nullptr ? sample->name
+                                            : (missing.isNotEmpty() ? juce::File (missing).getFileName() : juce::String());
+
+        pads[(size_t) i]->setInfo (noteNameFor (GlitchDrumProcessor::baseNote + i), name,
+                                   i == selectedSlot, sample == nullptr && missing.isNotEmpty());
     }
 }

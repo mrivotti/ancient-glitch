@@ -30,7 +30,9 @@ The pad shows its note and file name. The waveform panel shows the selected pad'
 
 **Presets.** The dropdown in the top right loads one of nine presets: Init, Stutter Kick, Crushed Snare, Reverse Hat, Chaos Tom, Bitrot, Stutter Burst, Pitch Drop and Glitch Clap. Presets only set the glitch controls. They don't change the loaded samples.
 
-**Saving.** The loaded sample paths and selected preset are saved with the project. Sample files are referenced by path, so keep them in place. A project saved with an older build may not restore its samples.
+**Saving.** A project stores its samples inside it (as lossless FLAC), together with the parameters and selected preset, so it opens on another machine or after you move the original files. Each sample can be at most 60 seconds long. Projects saved by older builds, which only stored file paths, still open: their samples are loaded from those paths, and once saved again they are embedded.
+
+If a pad's file can't be found (an older project whose file has moved), the pad is marked **MISSING** and keeps the file's path. Select the pad and press **LOAD** to choose the file again.
 
 ## Building
 
@@ -54,7 +56,7 @@ codesign --force --deep --sign - "build/AncientGlitch_artefacts/Release/VST3/Anc
 
 ## Testing
 
-The offline tests drive the real processor with synthetic samples (a DC level, sines, a kick) and check the output: tone purity after resampling, clicks at note onsets, loop points, voice steals and sample ends, gain automation, headroom, every preset, tail length, mono folding, repeatable chaos, and that the audio thread never frees a sample.
+The offline tests drive the real processor with synthetic samples (a DC level, sines, a kick) and check the output: tone purity after resampling, clicks at note onsets, loop points, voice steals and sample ends, gain automation, headroom, every preset, tail length, mono folding, repeatable chaos, that the audio thread never frees a sample, and saving and loading projects (embedded samples, older formats, missing files, corrupt data, background loading).
 
 ```sh
 cmake --build build --target AncientGlitchTests
@@ -84,6 +86,7 @@ If the plugin doesn't appear, rescan. If it still doesn't show, check the DAW's 
 
 - Pads have a fixed MIDI mapping. You can't change a pad's note yet.
 - Glitch controls apply to every pad. There are no per-pad settings.
+- Embedded samples make projects bigger (roughly half the size of the 24-bit audio). Float samples above full scale are clipped when saved.
 - Presets are a UI dropdown. They don't appear in the DAW's own preset list.
 - Only the first file is used when several are dropped.
 - The AU target builds, but it hasn't been tested in a host.

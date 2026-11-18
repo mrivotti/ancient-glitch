@@ -4,11 +4,14 @@
 #include <array>
 #include <functional>
 
-// A decoded sample, kept in memory (up to stereo).
+// A decoded sample, kept in memory (up to stereo). Immutable once installed in a pad.
 struct LoadedSample
 {
     juce::AudioBuffer<float> audio;
     double sampleRate = 44100.0;
+    juce::String path;        // where it was loaded from (the file may have moved since)
+    juce::String name;        // file name shown in the UI
+    juce::MemoryBlock flac;   // lossless copy that is saved inside the project
 };
 
 class GlitchDrumProcessor : public juce::AudioProcessor
@@ -49,14 +52,29 @@ public:
     void setStateInformation (const void* data, int sizeInBytes) override;
 
     //==== Public API for the editor (message thread) ==================
+
+    // Decodes a file on the calling thread and installs it in a pad. Returns false (and leaves
+    // the pad alone) if the file can't be read or is longer than maxSampleSeconds.
     bool loadSample (int slot, const juce::File& file);
-    // Install decoded audio in a pad (message thread). loadSample() decodes a file and calls this.
-    bool setSample (int slot, juce::AudioBuffer<float> audio, double sampleRate);
+
+    // Same, but decodes on a background thread. onFinished runs on the message thread.
+    void loadSampleAsync (int slot, const juce::File& file, std::function<void (bool)> onFinished);
+
+    // Installs decoded audio in a pad. Safe from any non-audio thread.
+    bool setSample (int slot, juce::AudioBuffer<float> audio, double sampleRate,
+                    const juce::String& path = {}, const juce::String& name = {});
+    void clearSample (int slot);
     std::shared_ptr<const LoadedSample> getSample (int slot) const;
+
+    // A project that refers to a file that could not be loaded: the pad stays empty, the path
+    // is remembered (and saved again) so the UI can say what is missing.
+    juce::String getMissingPath (int slot) const;
+
+    // Changes whenever any pad's sample or missing state changes, so the UI knows to redraw.
+    uint32_t getSampleRevision() const { return sampleRevision.load(); }
     // Destroys samples the audio thread has finished with (message thread). Called after every
     // load and from the editor's timer.
     void releaseRetiredSamples();
-    juce::String getSlotPath (int slot) const { return slotPaths[(size_t) slot]; }
 
     static juce::StringArray getPresetNames();
     void applyPreset (int index);
@@ -117,6 +135,8 @@ private:
 
     static juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout();
     VoiceSettings readSettings();
+    void install (int slot, std::shared_ptr<const LoadedSample>);
+    void markMissing (int slot, const juce::String& path);
     void syncSamples();
     void retireSample (std::shared_ptr<const LoadedSample>);
     void releaseVoiceSample (Voice&);
@@ -125,7 +145,10 @@ private:
     void renderVoiceFrame (Voice&, float& left, float& right, const VoiceSettings&);
 
     juce::AudioFormatManager formatManager;
-    std::array<juce::String, numSlots> slotPaths;   // message thread only
+    juce::CriticalSection stateLock;                       // guards missingPaths (never taken by the audio thread)
+    std::array<juce::String, numSlots> missingPaths;
+    std::atomic<uint32_t> sampleRevision { 0 };
+    juce::CriticalSection retireLock;                      // serialises the consumers of retiredFifo
 
     // Message thread writes pendingSamples under sampleLock; the audio thread
     // try-locks it once per block and copies it into currentSamples.
@@ -150,6 +173,9 @@ private:
     float attackStep = 0.02f;
     float declickCoeff = 0.99f;
     juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear> gainSmoother;
+
+    // Last member: destroyed first, so background loads finish before anything they touch goes away.
+    juce::ThreadPool loadPool { 1 };
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (GlitchDrumProcessor)
 };
