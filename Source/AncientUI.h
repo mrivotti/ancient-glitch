@@ -161,11 +161,15 @@ namespace ui
         void timerCallback() override
         {
             if (glitchFrames > 0)
+            {
                 --glitchFrames;
+                repaint();   // the next frame, or the return to the clean title
+            }
             else if (random.nextFloat() < 0.07f)
+            {
                 glitchFrames = 2 + random.nextInt (4);
-
-            repaint();
+                repaint();
+            }
         }
 
         juce::String titleText;
@@ -173,19 +177,47 @@ namespace ui
         juce::Random random;
     };
 
-    // Scanlines, a vignette and a faint flicker, drawn over everything. Ignores the mouse.
+    // Scanlines and a vignette, drawn over everything, plus an occasional rolling bar. Ignores the mouse.
+    // The vignette and scanlines never change, so they are rendered once into an image per size.
+    // Only the thin strip the rolling bar crosses is ever repainted, never the whole window.
     class ScanlineOverlay : public juce::Component, private juce::Timer
     {
     public:
         ScanlineOverlay()
         {
             setInterceptsMouseClicks (false, false);
+            setOpaque (false);
             startTimerHz (12);
         }
+
+        void resized() override { cache = {}; }
 
         void paint (juce::Graphics& g) override
         {
             const auto b = getLocalBounds();
+
+            if (b.isEmpty())
+                return;
+
+            if (! cache.isValid() || cache.getWidth() != b.getWidth() || cache.getHeight() != b.getHeight())
+                renderCache (b);
+
+            g.drawImageAt (cache, 0, 0);
+
+            if (barY >= 0)
+            {
+                g.setColour (phosphorColour.withAlpha (0.05f));
+                g.fillRect (0, barY, b.getWidth(), barHeight);
+            }
+        }
+
+    private:
+        static constexpr int barHeight = 8;
+
+        void renderCache (juce::Rectangle<int> b)
+        {
+            cache = juce::Image (juce::Image::ARGB, b.getWidth(), b.getHeight(), true);
+            juce::Graphics g (cache);
 
             // Vignette: darker towards the corners.
             juce::ColourGradient vignette (juce::Colours::transparentBlack, b.getCentre().toFloat(),
@@ -194,27 +226,30 @@ namespace ui
             g.setGradientFill (vignette);
             g.fillRect (b);
 
-            // Scanlines, flickering slightly.
-            g.setColour (juce::Colours::black.withAlpha (flicker));
+            g.setColour (juce::Colours::black.withAlpha (0.14f));
             for (int y = 0; y < b.getHeight(); y += 3)
                 g.fillRect (0, y, b.getWidth(), 1);
+        }
 
-            // Occasional rolling bar, like a bad CRT refresh.
-            if (random.nextFloat() < 0.04f)
+        void timerCallback() override
+        {
+            const int h = getHeight();
+
+            if (barY >= 0)
             {
-                g.setColour (phosphorColour.withAlpha (0.05f));
-                g.fillRect (0, random.nextInt (juce::jmax (1, b.getHeight())), b.getWidth(), 8);
+                const int old = barY;
+                barY = -1;
+                repaint (0, old, getWidth(), barHeight);
+            }
+            else if (h > 0 && random.nextFloat() < 0.04f)
+            {
+                barY = random.nextInt (h);
+                repaint (0, barY, getWidth(), barHeight);
             }
         }
 
-    private:
-        void timerCallback() override
-        {
-            flicker = 0.10f + 0.07f * random.nextFloat();
-            repaint();
-        }
-
-        float flicker = 0.14f;
+        juce::Image cache;
+        int barY = -1;
         juce::Random random;
     };
 
