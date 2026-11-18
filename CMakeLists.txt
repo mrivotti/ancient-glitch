@@ -63,3 +63,30 @@ target_link_libraries(AncientGlitch PRIVATE
     juce::juce_recommended_config_flags
     juce::juce_recommended_warning_flags
 )
+
+# Offline render tests: drive the real processor with synthetic samples and check the output.
+# Not part of the normal build; run it with: cmake --build build --target AncientGlitchTests
+juce_add_console_app(AncientGlitchTests PRODUCT_NAME "AncientGlitchTests")
+set_target_properties(AncientGlitchTests PROPERTIES EXCLUDE_FROM_ALL TRUE)
+juce_generate_juce_header(AncientGlitchTests)
+target_sources(AncientGlitchTests PRIVATE
+    Tests/RenderTest.cpp
+    Source/PluginProcessor.cpp
+    Source/PluginEditor.cpp
+)
+target_compile_definitions(AncientGlitchTests PRIVATE
+    JUCE_WEB_BROWSER=0
+    JUCE_USE_CURL=0
+    JUCE_STANDALONE_APPLICATION=1
+    JucePlugin_Name="Ancient Glitch"
+)
+target_link_libraries(AncientGlitchTests PRIVATE
+    juce::juce_audio_basics
+    juce::juce_audio_formats
+    juce::juce_audio_processors
+    juce::juce_audio_utils
+    juce::juce_gui_basics
+    juce::juce_gui_extra
+    juce::juce_recommended_config_flags
+    juce::juce_recommended_warning_flags
+)

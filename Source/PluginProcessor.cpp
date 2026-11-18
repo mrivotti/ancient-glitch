@@ -39,6 +39,44 @@ namespace
         return std::round (x * steps) / steps;
     }
 
+    // Output ceiling: untouched below 0.8, then a smooth knee that approaches (and never
+    // passes) full scale, so a pile-up of voices can't clip the host's bus.
+    float softClip (float x)
+    {
+        constexpr float knee = 0.8f;
+        const float a = std::abs (x);
+
+        if (a <= knee)
+            return x;
+
+        return std::copysign (knee + (1.0f - knee) * std::tanh ((a - knee) / (1.0f - knee)), x);
+    }
+
+    // 4-point Catmull-Rom interpolation between y0 and y1, frac in [0, 1).
+    float hermite (float ym1, float y0, float y1, float y2, float frac)
+    {
+        const float c1 = 0.5f * (y1 - ym1);
+        const float c2 = ym1 - 2.5f * y0 + 2.0f * y1 - 0.5f * y2;
+        const float c3 = 0.5f * (y2 - ym1) + 1.5f * (y0 - y1);
+        return ((c3 * frac + c2) * frac + c1) * frac + y0;
+    }
+
+    // Reads channel `ch` at a fractional source position.
+    float readInterpolated (const juce::AudioBuffer<float>& audio, int ch, double pos)
+    {
+        const int last = audio.getNumSamples() - 1;
+        const double clamped = juce::jlimit (0.0, (double) last, pos);
+        const int i = (int) clamped;
+        const float frac = (float) (clamped - (double) i);
+        const float* d = audio.getReadPointer (ch);
+
+        if (frac == 0.0f)
+            return d[i];
+
+        return hermite (d[juce::jmax (0, i - 1)], d[i], d[juce::jmin (last, i + 1)],
+                        d[juce::jmin (last, i + 2)], frac);
+    }
+
     juce::Identifier slotKey (int slot)
     {
         return juce::Identifier ("slot" + juce::String (slot));
@@ -56,9 +94,20 @@ GlitchDrumProcessor::GlitchDrumProcessor()
 void GlitchDrumProcessor::prepareToPlay (double sampleRate, int)
 {
     hostSampleRate = sampleRate;
+    attackStep   = (float) (1.0 / (attackSeconds * sampleRate));
+    declickCoeff = (float) std::exp (-1.0 / (declickSeconds * sampleRate));
 
     for (auto& v : voices)
         v = Voice{};
+
+    // Same seed every time, so bouncing a project twice gives the same chaos.
+    random.setSeed (0x6c1f);
+    voiceCounter = 0;
+
+    gainSmoother.reset (sampleRate, 0.02);
+    gainSmoother.setCurrentAndTargetValue (apvts.getRawParameterValue ("gain")->load());
+
+    releaseRetiredSamples();
 }
 
 bool GlitchDrumProcessor::isBusesLayoutSupported (const BusesLayout& layouts) const
@@ -77,17 +126,13 @@ void GlitchDrumProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::
     juce::ScopedNoDenormals noDenormals;
     buffer.clear();
 
-    // Pick up newly loaded samples without ever blocking the audio thread.
-    {
-        const juce::SpinLock::ScopedTryLockType lock (sampleLock);
-        if (lock.isLocked())
-            currentSamples = pendingSamples;
-    }
+    syncSamples();
 
     // Keyboard-on-screen notes are merged into the incoming MIDI.
     keyboardState.processNextMidiBuffer (midi, 0, buffer.getNumSamples(), true);
 
     const auto settings = readSettings();
+    gainSmoother.setTargetValue (settings.gain);
     const int numSamples = buffer.getNumSamples();
     int position = 0;
 
@@ -128,6 +173,76 @@ GlitchDrumProcessor::VoiceSettings GlitchDrumProcessor::readSettings()
     return s;
 }
 
+void GlitchDrumProcessor::syncSamples()
+{
+    // The message thread bumps the generation when it installs a sample. Take the lock only then,
+    // and only try it: if the message thread holds it we simply pick the change up next block.
+    const auto generation = sampleGeneration.load (std::memory_order_acquire);
+
+    if (generation == seenGeneration)
+        return;
+
+    const juce::SpinLock::ScopedTryLockType lock (sampleLock);
+
+    if (! lock.isLocked())
+        return;
+
+    for (size_t i = 0; i < (size_t) numSlots; ++i)
+    {
+        if (currentSamples[i] == pendingSamples[i])
+            continue;
+
+        auto old = std::move (currentSamples[i]);
+        currentSamples[i] = pendingSamples[i];
+        retireSample (std::move (old));   // never destroyed here: see retireSample()
+    }
+
+    seenGeneration = generation;
+}
+
+// The audio thread must not free memory. Samples it has stopped using are parked in a
+// fixed-size queue, and the message thread destroys them (releaseRetiredSamples()).
+void GlitchDrumProcessor::retireSample (std::shared_ptr<const LoadedSample> sample)
+{
+    if (sample == nullptr)
+        return;
+
+    const auto write = retiredFifo.write (1);
+
+    if (write.blockSize1 > 0)
+        retiredSamples[(size_t) write.startIndex1] = std::move (sample);
+
+    // If the queue were full the sample is destroyed here instead. It holds 128 entries and the
+    // message thread empties it on every load and every UI tick, so that can't happen in practice.
+}
+
+void GlitchDrumProcessor::releaseVoiceSample (Voice& v)
+{
+    if (v.sample == nullptr)
+        return;
+
+    // While the audio thread's own table still holds the sample, dropping this reference
+    // can't be the last one. Otherwise the sample was replaced: park it for the message thread.
+    if (v.sample == currentSamples[(size_t) v.slot])
+        v.sample.reset();
+    else
+        retireSample (std::move (v.sample));
+
+    v.sample = nullptr;
+}
+
+void GlitchDrumProcessor::releaseRetiredSamples()
+{
+    std::vector<std::shared_ptr<const LoadedSample>> doomed;
+    const auto read = retiredFifo.read (retiredFifo.getNumReady());
+
+    for (int i = 0; i < read.blockSize1; ++i)
+        doomed.push_back (std::move (retiredSamples[(size_t) (read.startIndex1 + i)]));
+
+    for (int i = 0; i < read.blockSize2; ++i)
+        doomed.push_back (std::move (retiredSamples[(size_t) (read.startIndex2 + i)]));
+}   // `doomed` is destroyed here, on the calling (message) thread
+
 void GlitchDrumProcessor::triggerVoice (const VoiceSettings& s, int note, int velocity)
 {
     const int slot = note - baseNote;
@@ -152,6 +267,9 @@ void GlitchDrumProcessor::triggerVoice (const VoiceSettings& s, int note, int ve
             break;
         }
 
+    bool stolen = false;
+    float carryLeft = 0.0f, carryRight = 0.0f;
+
     if (target == nullptr)
     {
         target = &voices[0];
@@ -159,9 +277,16 @@ void GlitchDrumProcessor::triggerVoice (const VoiceSettings& s, int note, int ve
         for (auto& v : voices)
             if (v.age < target->age)
                 target = &v;
+
+        // The new voice takes over from where the old one's output was, then eases to its own.
+        stolen = true;
+        carryLeft = target->lastLeft;
+        carryRight = target->lastRight;
     }
 
     Voice& v = *target;
+    releaseVoiceSample (v);
+
     const int length = sample->audio.getNumSamples();
     const double sourceRate = sample->sampleRate;
 
@@ -171,6 +296,7 @@ void GlitchDrumProcessor::triggerVoice (const VoiceSettings& s, int note, int ve
 
     v = Voice{};
     v.sample       = sample;
+    v.slot         = slot;
     v.reverse      = s.reverse;
     v.increment    = ratio * sourceRate / hostSampleRate;
     v.regionStart  = std::floor (s.start * length);
@@ -184,8 +310,16 @@ void GlitchDrumProcessor::triggerVoice (const VoiceSettings& s, int note, int ve
     v.envelopeDecay = std::pow (0.001, 1.0 / decaySamples);  // -60 dB at decay time
 
     v.velocityGain = (float) velocity / 127.0f;
-    v.active       = v.regionLength >= 1.0;
+    v.playing      = v.regionLength >= 1.0;
+    v.active       = v.playing;
     v.age          = ++voiceCounter;
+
+    if (stolen && v.active)
+    {
+        v.lastLeft = carryLeft;
+        v.lastRight = carryRight;
+        v.smoothNext = true;
+    }
 }
 
 void GlitchDrumProcessor::renderRange (juce::AudioBuffer<float>& buffer, int from, int to,
@@ -199,7 +333,10 @@ void GlitchDrumProcessor::renderRange (juce::AudioBuffer<float>& buffer, int fro
         anyActive = anyActive || v.active;
 
     if (! anyActive)
+    {
+        gainSmoother.skip (to - from);
         return;
+    }
 
     auto* left  = buffer.getWritePointer (0);
     auto* right = buffer.getNumChannels() > 1 ? buffer.getWritePointer (1) : nullptr;
@@ -219,61 +356,110 @@ void GlitchDrumProcessor::renderRange (juce::AudioBuffer<float>& buffer, int fro
             sumRight += r;
         }
 
-        left[i] += sumLeft;
+        const float gain = gainSmoother.getNextValue();
+        sumLeft *= gain;
+        sumRight *= gain;
 
         if (right != nullptr)
-            right[i] += sumRight;
+        {
+            left[i]  = softClip (sumLeft);
+            right[i] = softClip (sumRight);
+        }
+        else
+        {
+            left[i] = softClip (0.5f * (sumLeft + sumRight));   // mono bus: fold the pair together
+        }
     }
 }
 
 void GlitchDrumProcessor::renderVoiceFrame (Voice& v, float& left, float& right, const VoiceSettings& s)
 {
-    const auto& audio = v.sample->audio;
-    const int length = audio.getNumSamples();
-    const int numChannels = audio.getNumChannels();
+    float outLeft = 0.0f, outRight = 0.0f;
 
-    // Stutter: loop the window `repeatsLeft` times, then carry on normally.
-    if (v.stuttering && v.playPos >= v.windowLength)
+    if (v.playing)
     {
-        if (v.repeatsLeft > 0)
+        const auto& audio = v.sample->audio;
+        const int length = audio.getNumSamples();
+        const int numChannels = audio.getNumChannels();
+
+        // Stutter: loop the window `repeatsLeft` times, then carry on normally.
+        if (v.stuttering && v.playPos >= v.windowLength)
         {
-            --v.repeatsLeft;
-            v.playPos -= v.windowLength;
+            if (v.repeatsLeft > 0)
+            {
+                --v.repeatsLeft;
+                v.playPos -= v.windowLength;
+                v.smoothNext = true;   // the loop point is a jump: ease over it
+            }
+            else
+            {
+                v.stuttering = false;
+            }
+        }
+
+        if (v.playPos >= v.regionLength)
+        {
+            v.playing = false;
+            v.smoothNext = true;       // the sample ended: ease out from where it was
         }
         else
         {
-            v.stuttering = false;
+            // Map the playhead to a source position (reverse plays the file backwards).
+            const double absolute = v.regionStart + v.playPos;
+            const double position = v.reverse ? (double) (length - 1) - absolute : absolute;
+
+            // Downsample (sample & hold), then bit-crush. Interpolating first keeps the
+            // untouched path clean: with the crush controls at rest it is transparent.
+            if (v.holdCounter == 0)
+            {
+                v.heldLeft  = crush (readInterpolated (audio, 0, position), s.bits);
+                v.heldRight = crush (readInterpolated (audio, juce::jmin (1, numChannels - 1), position), s.bits);
+            }
+            v.holdCounter = (v.holdCounter + 1) % juce::jmax (1, s.downsample);
+
+            const float amp = (float) v.envelope * v.attack * v.velocityGain;
+            outLeft  = v.heldLeft * amp;
+            outRight = v.heldRight * amp;
+
+            v.envelope *= v.envelopeDecay;
+            v.attack    = juce::jmin (1.0f, v.attack + attackStep);
+            v.playPos  += v.increment;
+
+            if (v.envelope < envelopeFloor)
+            {
+                v.playing = false;
+                v.smoothNext = true;
+            }
         }
     }
 
-    if (v.playPos >= v.regionLength)
+    // Any jump in the output (loop point, voice steal, sample end) is replaced by a short
+    // exponential glide, so it cannot click. `declick` is the offset still to decay away.
+    outLeft  += v.declickLeft;
+    outRight += v.declickRight;
+
+    if (v.smoothNext)
     {
-        v.active = false;
-        return;
+        v.declickLeft  += v.lastLeft - outLeft;
+        v.declickRight += v.lastRight - outRight;
+        outLeft  = v.lastLeft;
+        outRight = v.lastRight;
+        v.smoothNext = false;
     }
 
-    // Map the playhead to a source index (reverse plays the file backwards).
-    const auto absolute = v.regionStart + v.playPos;
-    const int index = juce::jlimit (0, length - 1,
-                                    v.reverse ? (length - 1 - (int) absolute) : (int) absolute);
+    v.declickLeft  *= declickCoeff;
+    v.declickRight *= declickCoeff;
+    v.lastLeft  = outLeft;
+    v.lastRight = outRight;
 
-    // Downsample (sample & hold), then bit-crush.
-    if (v.holdCounter == 0)
+    if (! v.playing && std::abs (v.declickLeft) < 1.0e-6f && std::abs (v.declickRight) < 1.0e-6f)
     {
-        v.heldLeft  = crush (audio.getSample (0, index), s.bits);
-        v.heldRight = crush (audio.getSample (juce::jmin (1, numChannels - 1), index), s.bits);
-    }
-    v.holdCounter = (v.holdCounter + 1) % juce::jmax (1, s.downsample);
-
-    const float amp = (float) v.envelope * v.velocityGain * s.gain;
-    left  = v.heldLeft * amp;
-    right = v.heldRight * amp;
-
-    v.envelope *= v.envelopeDecay;
-    v.playPos  += v.increment;
-
-    if (v.envelope < 1.0e-4)
         v.active = false;
+        releaseVoiceSample (v);
+    }
+
+    left = outLeft;
+    right = outRight;
 }
 
 //==============================================================================
@@ -287,21 +473,54 @@ bool GlitchDrumProcessor::loadSample (int slot, const juce::File& file)
     if (reader == nullptr || reader->lengthInSamples <= 0 || reader->numChannels <= 0)
         return false;
 
+    // Samples live in memory for good, so refuse anything that isn't a drum hit or a loop.
+    if (reader->sampleRate <= 0.0 || reader->lengthInSamples > (juce::int64) (maxSampleSeconds * reader->sampleRate))
+        return false;
+
     const int numChannels = (int) juce::jmin ((juce::uint32) 2, reader->numChannels);
     const int length = (int) reader->lengthInSamples;
 
-    auto newSample = std::make_shared<LoadedSample>();
-    newSample->sampleRate = reader->sampleRate;
-    newSample->audio.setSize (numChannels, length);
-    reader->read (newSample->audio.getArrayOfWritePointers(), numChannels, 0, length);
+    juce::AudioBuffer<float> audio (numChannels, length);
 
-    {
-        const juce::SpinLock::ScopedLockType lock (sampleLock);
-        pendingSamples[(size_t) slot] = newSample;
-    }
+    if (! reader->read (audio.getArrayOfWritePointers(), numChannels, 0, length))
+        return false;
+
+    if (! setSample (slot, std::move (audio), reader->sampleRate))
+        return false;
 
     slotPaths[(size_t) slot] = file.getFullPathName();
     return true;
+}
+
+bool GlitchDrumProcessor::setSample (int slot, juce::AudioBuffer<float> audio, double sampleRate)
+{
+    if (slot < 0 || slot >= numSlots || audio.getNumSamples() <= 0
+        || audio.getNumChannels() <= 0 || sampleRate <= 0.0)
+        return false;
+
+    auto built = std::make_shared<LoadedSample>();
+    built->sampleRate = sampleRate;
+    built->audio = std::move (audio);
+    std::shared_ptr<const LoadedSample> incoming = std::move (built);
+
+    {
+        const juce::SpinLock::ScopedLockType lock (sampleLock);
+        pendingSamples[(size_t) slot].swap (incoming);
+        sampleGeneration.fetch_add (1, std::memory_order_release);
+    }
+
+    // `incoming` now holds the previous pending sample; it is destroyed here, outside the lock.
+    releaseRetiredSamples();
+    return true;
+}
+
+std::shared_ptr<const LoadedSample> GlitchDrumProcessor::getSample (int slot) const
+{
+    if (slot < 0 || slot >= numSlots)
+        return nullptr;
+
+    const juce::SpinLock::ScopedLockType lock (sampleLock);
+    return pendingSamples[(size_t) slot];
 }
 
 //==============================================================================
@@ -410,7 +629,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout GlitchDrumProcessor::createP
         1, 32, 1));
 
     params.push_back (std::make_unique<AudioParameterFloat> (ParameterID { "decay", 1 }, "Decay",
-        NormalisableRange<float> (10.0f, 4000.0f, 1.0f, 0.4f), 400.0f));
+        NormalisableRange<float> (10.0f, maxDecayMs, 1.0f, 0.4f), 400.0f));
 
     params.push_back (std::make_unique<AudioParameterBool> (ParameterID { "reverse", 1 }, "Reverse", false));
 
