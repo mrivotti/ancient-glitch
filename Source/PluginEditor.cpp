@@ -323,6 +323,8 @@ void GlitchDrumEditor::changeListenerCallback (juce::ChangeBroadcaster* source)
 
 void GlitchDrumEditor::timerCallback()
 {
+    glitchProcessor.releaseRetiredSamples();
+
     for (int i = 0; i < GlitchDrumProcessor::numSlots; ++i)
     {
         const auto index = (size_t) i;

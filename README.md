@@ -52,6 +52,16 @@ The build adds a file after signing, which breaks the bundle signature. Re-sign 
 codesign --force --deep --sign - "build/AncientGlitch_artefacts/Release/VST3/Ancient Glitch.vst3"
 ```
 
+## Testing
+
+The offline tests drive the real processor with synthetic samples (a DC level, sines, a kick) and check the output: tone purity after resampling, clicks at note onsets, loop points, voice steals and sample ends, gain automation, headroom, every preset, tail length, mono folding, repeatable chaos, and that the audio thread never frees a sample.
+
+```sh
+cmake --build build --target AncientGlitchTests
+build/AncientGlitchTests_artefacts/Release/AncientGlitchTests
+build/AncientGlitchTests_artefacts/Release/AncientGlitchTests --dump-wavs=out   # also write WAVs to listen to
+```
+
 ## Installing
 
 You don't need to copy the plugin anywhere. Add the build folder as a plugin location in your DAW:

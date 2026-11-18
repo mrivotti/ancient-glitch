@@ -1,0 +1,584 @@
+// Offline tests. They drive the real processor with synthetic samples, no host needed.
+//
+//   AncientGlitchTests                   run every check (exit code = number of failed checks > 0 ? 1 : 0)
+//   AncientGlitchTests --dump-wavs=dir   also write a few rendered scenarios to WAV files, for listening
+//
+// Build: cmake --build build --target AncientGlitchTests
+// Run:   build/AncientGlitchTests_artefacts/AncientGlitchTests
+//
+// The checks use sources whose correct output is known exactly (a DC level, a sine), so a
+// failure points at a specific defect: a click shows as a step in the output, an interpolation
+// error shows as noise around a pure tone, and so on.
+#include <JuceHeader.h>
+#include <cmath>
+#include <cstdio>
+#include <string>
+#include <vector>
+#include "../Source/PluginProcessor.h"
+
+namespace
+{
+constexpr double hostRate = 48000.0;
+
+struct Event
+{
+    int at;            // absolute sample position
+    int note;
+    int velocity = 127;
+};
+
+struct Audio
+{
+    std::vector<float> left, right;
+};
+
+//==============================================================================
+// Synthetic samples.
+juce::AudioBuffer<float> sineSample (double freq, double rate, double seconds, float amp = 0.5f)
+{
+    const int n = (int) (seconds * rate);
+    juce::AudioBuffer<float> b (1, n);
+    for (int i = 0; i < n; ++i)
+        b.setSample (0, i, amp * (float) std::sin (2.0 * juce::MathConstants<double>::pi * freq * i / rate));
+    return b;
+}
+
+juce::AudioBuffer<float> dcSample (float left, float right, double rate, double seconds)
+{
+    const int n = (int) (seconds * rate);
+    juce::AudioBuffer<float> b (2, n);
+    for (int i = 0; i < n; ++i)
+    {
+        b.setSample (0, i, left);
+        b.setSample (1, i, right);
+    }
+    return b;
+}
+
+// A synthetic kick: a falling sine with a short click, 44.1 kHz, 0.3 s.
+juce::AudioBuffer<float> kickSample()
+{
+    const double rate = 44100.0;
+    const int n = (int) (0.3 * rate);
+    juce::AudioBuffer<float> b (1, n);
+    double phase = 0.0;
+    for (int i = 0; i < n; ++i)
+    {
+        const double t = i / rate;
+        phase += 2.0 * juce::MathConstants<double>::pi * (45.0 + 110.0 * std::exp (-t * 30.0)) / rate;
+        b.setSample (0, i, (float) (0.9 * std::sin (phase) * std::exp (-t * 9.0)));
+    }
+    return b;
+}
+
+//==============================================================================
+void setParam (GlitchDrumProcessor& proc, const char* id, float value)
+{
+    auto* p = proc.apvts.getParameter (id);
+    p->setValueNotifyingHost (p->convertTo0to1 (value));
+}
+
+void prepare (GlitchDrumProcessor& proc, int blockSize)
+{
+    proc.prepareToPlay (hostRate, blockSize);
+}
+
+// Renders [start, start + total) in blocks, without preparing, so a test can change a
+// parameter between two calls the way a host would.
+Audio process (GlitchDrumProcessor& proc, int blockSize, int start, int total,
+               const std::vector<Event>& events, int numChannels = 2)
+{
+    Audio out;
+    juce::AudioBuffer<float> buffer (numChannels, blockSize);
+
+    for (int pos = start; pos < start + total; pos += blockSize)
+    {
+        const int n = std::min (blockSize, start + total - pos);
+        buffer.setSize (numChannels, n, false, false, true);
+        buffer.clear();
+
+        juce::MidiBuffer midi;
+        for (const auto& e : events)
+            if (e.at >= pos && e.at < pos + n)
+                midi.addEvent (juce::MidiMessage::noteOn (1, e.note, (juce::uint8) e.velocity), e.at - pos);
+
+        proc.processBlock (buffer, midi);
+        out.left.insert (out.left.end(), buffer.getReadPointer (0), buffer.getReadPointer (0) + n);
+        out.right.insert (out.right.end(),
+                          buffer.getReadPointer (numChannels > 1 ? 1 : 0),
+                          buffer.getReadPointer (numChannels > 1 ? 1 : 0) + n);
+    }
+
+    return out;
+}
+
+Audio render (GlitchDrumProcessor& proc, int blockSize, int total, const std::vector<Event>& events,
+              int numChannels = 2)
+{
+    prepare (proc, blockSize);
+    return process (proc, blockSize, 0, total, events, numChannels);
+}
+
+//==============================================================================
+// Metrics.
+double peakOf (const std::vector<float>& x)
+{
+    double p = 0.0;
+    for (float v : x)
+        p = std::max (p, (double) std::abs (v));
+    return p;
+}
+
+bool allFinite (const std::vector<float>& x)
+{
+    for (float v : x)
+        if (! std::isfinite (v))
+            return false;
+    return true;
+}
+
+// The largest change between neighbouring samples in [from, to): a click is a big step.
+double maxStep (const std::vector<float>& x, size_t from, size_t to)
+{
+    double m = 0.0;
+    for (size_t i = std::max<size_t> (from, 1); i < std::min (to, x.size()); ++i)
+        m = std::max (m, (double) std::abs (x[i] - x[i - 1]));
+    return m;
+}
+
+// Positive-going zero crossings per second, over a range: the pitch of a sine.
+double frequencyOf (const std::vector<float>& x, size_t from, size_t to)
+{
+    int crossings = 0;
+    for (size_t i = from + 1; i < to; ++i)
+        if (x[i - 1] < 0.0f && x[i] >= 0.0f)
+            ++crossings;
+    return (double) crossings * hostRate / (double) (to - from);
+}
+
+// How clean is a tone? Divide out the known decay envelope, fit a sine of the expected
+// frequency by least squares, and report fitted-amplitude over everything else, in dB.
+// Interpolation error, aliasing and clicks all show up as the "everything else".
+double toneToNoiseDb (const std::vector<float>& y, double freq, double decayMs, size_t from, size_t to)
+{
+    const double decaySamples = decayMs * 0.001 * hostRate;
+    const double coef = std::pow (0.001, 1.0 / decaySamples);
+    const double w = 2.0 * juce::MathConstants<double>::pi * freq / hostRate;
+
+    double ss = 0, cc = 0, sc = 0, sz = 0, cz = 0;
+    std::vector<double> z (to - from);
+    for (size_t i = from; i < to; ++i)
+    {
+        z[i - from] = y[i] / std::pow (coef, (double) i);   // trigger is at sample 0
+        const double s = std::sin (w * (double) i), c = std::cos (w * (double) i);
+        ss += s * s; cc += c * c; sc += s * c;
+        sz += s * z[i - from]; cz += c * z[i - from];
+    }
+
+    const double det = ss * cc - sc * sc;
+    const double a = (sz * cc - cz * sc) / det;
+    const double b = (cz * ss - sz * sc) / det;
+
+    double noise = 0.0;
+    for (size_t i = from; i < to; ++i)
+    {
+        const double fit = a * std::sin (w * (double) i) + b * std::cos (w * (double) i);
+        noise += (z[i - from] - fit) * (z[i - from] - fit);
+    }
+
+    const double signal = 0.5 * (a * a + b * b) * (double) (to - from);
+    return 10.0 * std::log10 (signal / (noise + 1.0e-30));
+}
+
+//==============================================================================
+int failures = 0;
+
+void check (bool ok, const std::string& what)
+{
+    std::printf ("  %s  %s\n", ok ? "ok  " : "FAIL", what.c_str());
+    if (! ok)
+        ++failures;
+}
+
+std::string fmt (const char* f, double a, double b = 0.0, double c = 0.0)
+{
+    char buf[256];
+    std::snprintf (buf, sizeof (buf), f, a, b, c);
+    return buf;
+}
+
+//==============================================================================
+void testBasics()
+{
+    std::printf ("Basics\n");
+
+    {
+        GlitchDrumProcessor proc;
+        proc.setSample (0, kickSample(), 44100.0);
+        const auto a = render (proc, 256, 24000, { { 100, 36 } });
+        check (allFinite (a.left) && allFinite (a.right), "output is finite");
+        check (peakOf (a.left) > 0.1, fmt ("a hit is audible (peak %.3f)", peakOf (a.left)));
+        check (peakOf (a.left) <= 1.0, "a single hit stays within full scale");
+    }
+
+    {
+        // Below the output ceiling the level must be untouched: 0.5 * gain 0.8 * velocity 1.
+        GlitchDrumProcessor proc;
+        proc.setSample (0, dcSample (0.5f, 0.5f, hostRate, 0.5), hostRate);
+        const auto a = render (proc, 256, 12000, { { 0, 36 } });
+        const double peak = peakOf (a.left);
+        check (peak > 0.38 && peak < 0.4001, fmt ("level below the ceiling is transparent (peak %.4f, want 0.38-0.40)", peak));
+    }
+
+    {
+        // Hits on a pad with no sample are silent.
+        GlitchDrumProcessor proc;
+        const auto a = render (proc, 256, 4800, { { 0, 36 } });
+        check (peakOf (a.left) == 0.0, "an empty pad is silent");
+    }
+}
+
+void testBlockSizeIndependence()
+{
+    std::printf ("Block size independence\n");
+
+    const std::vector<Event> events { { 0, 36, 100 }, { 1237, 36, 60 }, { 5003, 37, 127 }, { 9001, 36, 90 } };
+    std::vector<Audio> renders;
+
+    for (int blockSize : { 17, 64, 480, 1024 })
+    {
+        GlitchDrumProcessor proc;
+        proc.setSample (0, kickSample(), 44100.0);
+        proc.setSample (1, sineSample (700.0, 44100.0, 0.2), 44100.0);
+        setParam (proc, "repeats", 4);
+        setParam (proc, "slice", 25.0f);
+        setParam (proc, "bits", 8);
+        setParam (proc, "downsample", 3);
+        setParam (proc, "pitch", -3);
+        renders.push_back (render (proc, blockSize, 24000, events));
+    }
+
+    bool identical = true;
+    for (size_t r = 1; r < renders.size(); ++r)
+        identical = identical && renders[r].left == renders[0].left && renders[r].right == renders[0].right;
+
+    check (identical, "17, 64, 480 and 1024-sample blocks render identically");
+}
+
+void testChaosIsReproducible()
+{
+    std::printf ("Chaos\n");
+
+    std::vector<Audio> renders;
+    for (int run = 0; run < 2; ++run)
+    {
+        GlitchDrumProcessor proc;
+        proc.setSample (0, kickSample(), 44100.0);
+        setParam (proc, "chaos", 0.8f);
+        renders.push_back (render (proc, 256, 48000, { { 0, 36 }, { 12000, 36 }, { 24000, 36 }, { 36000, 36 } }));
+    }
+
+    check (renders[0].left == renders[1].left, "two renders of the same project are identical (bounces are repeatable)");
+
+    // And it must still be random from hit to hit.
+    GlitchDrumProcessor proc;
+    proc.setSample (0, sineSample (500.0, 44100.0, 0.4), 44100.0);
+    setParam (proc, "chaos", 1.0f);
+    setParam (proc, "decay", 4000.0f);
+    const auto a = render (proc, 256, 48000, { { 0, 36 }, { 24000, 36 } });
+    const double f1 = frequencyOf (a.left, 2000, 12000);
+    const double f2 = frequencyOf (a.left, 26000, 36000);
+    check (std::abs (f1 - f2) > 5.0, fmt ("successive hits differ in pitch (%.0f Hz vs %.0f Hz)", f1, f2));
+}
+
+void testPitchAndInterpolation()
+{
+    std::printf ("Pitch and interpolation\n");
+
+    {
+        GlitchDrumProcessor proc;
+        proc.setSample (0, sineSample (440.0, 44100.0, 1.0), 44100.0);
+        setParam (proc, "pitch", 12);
+        setParam (proc, "decay", 4000.0f);
+        const auto a = render (proc, 256, 24000, { { 0, 36 } });
+        const double f = frequencyOf (a.left, 2400, 14400);
+        check (std::abs (f - 880.0) < 6.0, fmt ("+12 semitones turns 440 Hz into %.1f Hz (want 880)", f));
+    }
+
+    struct Case { const char* name; double srcFreq, srcRate, pitch, minDb; };
+    const Case cases[] = {
+        { "1 kHz tone, 44.1 kHz sample in a 48 kHz host", 1000.0, 44100.0,  0.0, 70.0 },
+        { "1 kHz tone, 48 kHz sample, +7 semitones",      1000.0, 48000.0,  7.0, 70.0 },
+        { "3 kHz tone, 44.1 kHz sample in a 48 kHz host", 3000.0, 44100.0,  0.0, 50.0 },
+        { "500 Hz tone, 44.1 kHz sample, -9 semitones",    500.0, 44100.0, -9.0, 70.0 },
+    };
+
+    for (const auto& c : cases)
+    {
+        GlitchDrumProcessor proc;
+        proc.setSample (0, sineSample (c.srcFreq, c.srcRate, 1.0), c.srcRate);
+        setParam (proc, "pitch", (float) c.pitch);
+        setParam (proc, "decay", 1000.0f);
+        const auto a = render (proc, 256, 24000, { { 0, 36 } });
+
+        const double outFreq = c.srcFreq * std::pow (2.0, c.pitch / 12.0);
+        const double db = toneToNoiseDb (a.left, outFreq, 1000.0, 480, 19200);
+        check (db >= c.minDb, fmt ("%.1f dB tone-to-noise (want >= %.0f): ", db, c.minDb) + c.name);
+    }
+}
+
+void testClicks()
+{
+    std::printf ("Clicks\n");
+
+    // A quiet DC sample: any step in the output is a click, with nothing else to confuse it.
+    // One voice is 0.5 * velocity 40/127 * gain 0.1 = 0.0157, so a hard edge is a 0.0157 step.
+    const double limit = 0.004;
+
+    auto setup = [] (GlitchDrumProcessor& proc, double seconds)
+    {
+        proc.setSample (0, dcSample (0.5f, 0.5f, hostRate, seconds), hostRate);
+        setParam (proc, "gain", 0.1f);
+        setParam (proc, "decay", 4000.0f);
+    };
+
+    {
+        GlitchDrumProcessor proc;
+        setup (proc, 1.0);
+        const auto a = render (proc, 256, 9600, { { 480, 36, 40 } });
+        check (maxStep (a.left, 0, a.left.size()) < limit,
+               fmt ("note onset is ramped (largest step %.4f, limit %.3f)", maxStep (a.left, 0, a.left.size()), limit));
+    }
+
+    {
+        GlitchDrumProcessor proc;
+        setup (proc, 0.05);   // the sample ends at frame 2880
+        const auto a = render (proc, 256, 9600, { { 480, 36, 40 } });
+        const double step = maxStep (a.left, 2000, 4000);
+        check (step < limit, fmt ("end of the sample is faded (largest step %.4f, limit %.3f)", step, limit));
+    }
+
+    {
+        // Seventeen hits on a sixteen-voice engine: the seventeenth, much quieter than the
+        // sixteen before it, steals the oldest voice, so the sum drops by about 0.023.
+        GlitchDrumProcessor proc;
+        setup (proc, 2.0);
+        setParam (proc, "gain", 0.05f);
+        std::vector<Event> events;
+        for (int i = 0; i < 16; ++i)
+            events.push_back ({ 480 + i * 240, 36, 127 });
+        events.push_back ({ 480 + 16 * 240, 36, 10 });
+
+        const auto a = render (proc, 256, 9600, events);
+        const size_t steal = (size_t) (480 + 16 * 240);
+        const double step = maxStep (a.left, steal - 4, steal + 300);
+        check (step < limit, fmt ("voice stealing is faded (largest step %.4f, limit %.3f)", step, limit));
+    }
+
+    {
+        // Stutter loop points: a 190 Hz sine looped over 40 ms (7.6 cycles) joins mid-cycle.
+        GlitchDrumProcessor proc;
+        proc.setSample (0, sineSample (190.0, hostRate, 1.0), hostRate);
+        setParam (proc, "slice", 40.0f);
+        setParam (proc, "repeats", 6);
+        setParam (proc, "decay", 4000.0f);
+        const auto a = render (proc, 256, 24000, { { 0, 36 } });
+
+        const double natural = 0.4 * 2.0 * juce::MathConstants<double>::pi * 190.0 / hostRate;
+        const double step = maxStep (a.left, 0, 24000);
+        check (step < 3.0 * natural,
+               fmt ("stutter loop points are smoothed (largest step is %.1fx a clean 190 Hz sine, limit 3x)", step / natural));
+    }
+
+    {
+        // Gain automation, in blocks of 512: 0.2 up to 1.0 is a 0.4 jump if applied unsmoothed.
+        GlitchDrumProcessor proc;
+        proc.setSample (0, dcSample (0.5f, 0.5f, hostRate, 2.0), hostRate);
+        setParam (proc, "gain", 0.2f);
+        setParam (proc, "decay", 4000.0f);
+        prepare (proc, 512);
+        auto a = process (proc, 512, 0, 4608, { { 0, 36, 127 } });
+        setParam (proc, "gain", 1.0f);
+        const auto b = process (proc, 512, 4608, 9216, {});
+        a.left.insert (a.left.end(), b.left.begin(), b.left.end());
+
+        const double step = maxStep (a.left, 3000, a.left.size());
+        check (step < limit, fmt ("gain changes are smoothed (largest step %.4f, limit %.3f)", step, limit));
+        check (a.left.back() > 0.25, "and the new gain is reached");
+    }
+}
+
+void testHeadroom()
+{
+    std::printf ("Headroom\n");
+
+    GlitchDrumProcessor proc;
+    proc.setSample (0, dcSample (0.9f, 0.9f, hostRate, 0.5), hostRate);
+    setParam (proc, "gain", 2.0f);
+
+    std::vector<Event> events;
+    for (int i = 0; i < 16; ++i)
+        events.push_back ({ 0, 36, 127 });
+
+    const auto a = render (proc, 256, 12000, events);
+    check (allFinite (a.left), "output is finite");
+    check (peakOf (a.left) <= 1.0, fmt ("sixteen full-velocity hits at +6 dB stay within full scale (peak %.4f)", peakOf (a.left)));
+    check (peakOf (a.left) > 0.95, "and are still loud");
+}
+
+void testPresets()
+{
+    std::printf ("Presets\n");
+
+    const auto names = GlitchDrumProcessor::getPresetNames();
+    int bad = 0;
+
+    for (int p = 0; p < names.size(); ++p)
+    {
+        GlitchDrumProcessor proc;
+        proc.setSample (0, kickSample(), 44100.0);
+        proc.setSample (1, sineSample (900.0, 44100.0, 0.3), 44100.0);
+        proc.applyPreset (p);
+
+        const auto a = render (proc, 256, 48000, { { 0, 36 }, { 2000, 37 }, { 5000, 36, 40 }, { 5000, 37 }, { 5100, 36 } });
+        const bool ok = allFinite (a.left) && allFinite (a.right) && peakOf (a.left) > 0.01 && peakOf (a.left) <= 1.0
+                        && peakOf (a.right) <= 1.0;
+
+        if (! ok)
+        {
+            ++bad;
+            std::printf ("        preset '%s': peak %.3f, finite %d\n", names[p].toRawUTF8(), peakOf (a.left), (int) allFinite (a.left));
+        }
+    }
+
+    check (bad == 0, "every preset renders finite, audible, and within full scale");
+}
+
+void testTailAndLayouts()
+{
+    std::printf ("Tail and channel layouts\n");
+
+    {
+        // The longest hit: decay 4 s on a long sample. The host must be told how long it rings.
+        GlitchDrumProcessor proc;
+        proc.setSample (0, dcSample (0.5f, 0.5f, hostRate, 8.0), hostRate);
+        setParam (proc, "decay", 4000.0f);
+        const auto a = render (proc, 512, (int) (8.0 * hostRate), { { 0, 36 } });
+
+        size_t last = 0;
+        for (size_t i = 0; i < a.left.size(); ++i)
+            if (std::abs (a.left[i]) > 1.0e-5f)
+                last = i;
+
+        const double ringing = (double) last / hostRate;
+        check (ringing <= proc.getTailLengthSeconds(),
+               fmt ("the host is told the tail (rings %.2f s, reports %.2f s)", ringing, proc.getTailLengthSeconds()));
+    }
+
+    {
+        // A mono output gets both channels of a stereo sample, not just the left.
+        GlitchDrumProcessor stereo, mono;
+        stereo.setSample (0, dcSample (0.6f, 0.2f, hostRate, 0.2), hostRate);
+        mono.setSample (0, dcSample (0.6f, 0.2f, hostRate, 0.2), hostRate);
+        const auto s = render (stereo, 256, 4800, { { 0, 36 } }, 2);
+        const auto m = render (mono, 256, 4800, { { 0, 36 } }, 1);
+
+        double worst = 0.0;
+        for (size_t i = 0; i < m.left.size(); ++i)
+            worst = std::max (worst, (double) std::abs (m.left[i] - 0.5f * (s.left[i] + s.right[i])));
+
+        check (worst < 1.0e-5, fmt ("mono output is the sum of the stereo channels (worst error %.6f)", worst));
+    }
+}
+
+void testSampleLifetime()
+{
+    std::printf ("Real-time safety\n");
+
+    // Replacing a sample must never free the old one on the audio thread. Here the "audio
+    // thread" is this one, so we watch whether the old buffer is still alive after processing,
+    // and only goes away when the message thread releases it.
+    GlitchDrumProcessor proc;
+    proc.setSample (0, dcSample (0.5f, 0.5f, hostRate, 0.02), hostRate);
+    std::weak_ptr<const LoadedSample> old = proc.getSample (0);
+
+    prepare (proc, 256);
+    process (proc, 256, 0, 256, { { 0, 36 } });     // the audio thread picks up the sample and plays it
+
+    proc.setSample (0, dcSample (0.25f, 0.25f, hostRate, 0.02), hostRate);
+    process (proc, 256, 256, 4096, {});             // the old voice ends; the audio thread switches over
+    process (proc, 256, 4352, 1024, { { 4352, 36 } });  // a new hit reuses that finished voice
+
+    check (! old.expired(), "the audio thread does not free a replaced sample");
+
+    proc.releaseRetiredSamples();
+    check (old.expired(), "the message thread frees it afterwards");
+}
+
+//==============================================================================
+void writeWav (const juce::File& file, const Audio& a)
+{
+    file.deleteFile();
+    juce::WavAudioFormat wav;
+    std::unique_ptr<juce::AudioFormatWriter> writer (
+        wav.createWriterFor (new juce::FileOutputStream (file), hostRate, 2, 24, {}, 0));
+
+    if (writer == nullptr)
+        return;
+
+    juce::AudioBuffer<float> b (2, (int) a.left.size());
+    b.copyFrom (0, 0, a.left.data(), (int) a.left.size());
+    b.copyFrom (1, 0, a.right.data(), (int) a.right.size());
+    writer->writeFromAudioSampleBuffer (b, 0, b.getNumSamples());
+}
+
+void dumpWavs (const juce::File& dir)
+{
+    dir.createDirectory();
+
+    auto scenario = [&] (const char* name, auto&& configure, const std::vector<Event>& events, int total)
+    {
+        GlitchDrumProcessor proc;
+        proc.setSample (0, kickSample(), 44100.0);
+        proc.setSample (1, sineSample (1000.0, 44100.0, 1.0), 44100.0);
+        configure (proc);
+        writeWav (dir.getChildFile (juce::String (name) + ".wav"), render (proc, 256, total, events));
+        std::printf ("wrote %s.wav\n", name);
+    };
+
+    scenario ("kick-clean", [] (auto&) {}, { { 0, 36 }, { 24000, 36, 70 } }, 48000);
+    scenario ("kick-pitched", [] (auto& p) { setParam (p, "pitch", -7.0f); }, { { 0, 36 }, { 24000, 36 } }, 48000);
+    scenario ("kick-stutter", [] (auto& p) { setParam (p, "slice", 40.0f); setParam (p, "repeats", 6); }, { { 0, 36 } }, 48000);
+    scenario ("tone-1k-clean", [] (auto&) {}, { { 0, 37 } }, 48000);
+    scenario ("tone-1k-up-7", [] (auto& p) { setParam (p, "pitch", 7.0f); }, { { 0, 37 } }, 48000);
+}
+} // namespace
+
+//==============================================================================
+int main (int argc, char** argv)
+{
+    juce::ScopedJuceInitialiser_GUI juceInit;
+
+    for (int i = 1; i < argc; ++i)
+    {
+        const juce::String arg (argv[i]);
+        if (arg.startsWith ("--dump-wavs="))
+        {
+            dumpWavs (juce::File::getCurrentWorkingDirectory().getChildFile (arg.fromFirstOccurrenceOf ("=", false, false)));
+            return 0;
+        }
+    }
+
+    testBasics();
+    testBlockSizeIndependence();
+    testChaosIsReproducible();
+    testPitchAndInterpolation();
+    testClicks();
+    testHeadroom();
+    testPresets();
+    testTailAndLayouts();
+    testSampleLifetime();
+
+    std::printf ("\n%d check%s failed\n", failures, failures == 1 ? "" : "s");
+    return failures == 0 ? 0 : 1;
+}
