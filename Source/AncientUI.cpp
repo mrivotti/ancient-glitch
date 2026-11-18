@@ -3,142 +3,6 @@
 namespace ui
 {
 
-juce::Font mono (float size, bool bold)
-{
-    return juce::Font (juce::FontOptions (juce::Font::getDefaultMonospacedFontName(),
-                                          size,
-                                          bold ? juce::Font::bold : juce::Font::plain));
-}
-
-AncientLookAndFeel::AncientLookAndFeel()
-{
-    setColour (juce::ComboBox::backgroundColourId, boxColour.brighter (0.05f));
-    setColour (juce::ComboBox::textColourId, textColour);
-    setColour (juce::ComboBox::outlineColourId, boxOutline.brighter (0.2f));
-    setColour (juce::ComboBox::arrowColourId, phosphorColour);
-
-    setColour (juce::PopupMenu::backgroundColourId, boxColour);
-    setColour (juce::PopupMenu::textColourId, textColour);
-    setColour (juce::PopupMenu::highlightedBackgroundColourId, phosphorColour.withAlpha (0.25f));
-    setColour (juce::PopupMenu::highlightedTextColourId, textColour);
-}
-
-juce::Font AncientLookAndFeel::getComboBoxFont (juce::ComboBox&) { return mono (14.0f); }
-juce::Font AncientLookAndFeel::getPopupMenuFont() { return mono (14.0f); }
-
-void AncientLookAndFeel::drawRotarySlider (juce::Graphics& g, int x, int y, int width, int height,
-                                          float sliderPos, float startAngle, float endAngle,
-                                          juce::Slider& slider)
-{
-    auto bounds = juce::Rectangle<float> ((float) x, (float) y, (float) width, (float) height).reduced (4.0f);
-    const auto centre = bounds.getCentre();
-    const float radius = juce::jmin (bounds.getWidth(), bounds.getHeight()) * 0.5f;
-    const auto accent = slider.findColour (juce::Slider::rotarySliderFillColourId);
-    const float angle = startAngle + sliderPos * (endAngle - startAngle);
-
-    // Ring of ticks, lit up to the current value.
-    const int ticks = 28;
-    for (int t = 0; t < ticks; ++t)
-    {
-        const float p = (float) t / (float) (ticks - 1);
-        const float a = startAngle + p * (endAngle - startAngle);
-        const bool lit = p <= sliderPos + 0.001f;
-
-        g.setColour (lit ? accent : boxOutline.brighter (0.4f));
-        g.drawLine (juce::Line<float> (centre.getPointOnCircumference (radius * 0.80f, a),
-                                       centre.getPointOnCircumference (radius, a)),
-                    lit ? 2.5f : 1.5f);
-    }
-
-    // Pixel-style pointer and centre block.
-    g.setColour (accent);
-    g.drawLine (juce::Line<float> (centre, centre.getPointOnCircumference (radius * 0.6f, angle)), 3.0f);
-    g.fillRect (juce::Rectangle<float> (6.0f, 6.0f).withCentre (centre));
-}
-
-Box::Box (const juce::String& text, juce::Colour accent, float fontSize)
-    : boxText (text), accentColour (accent), textSize (fontSize)
-{
-}
-
-void Box::paint (juce::Graphics& g)
-{
-    auto b = getLocalBounds().toFloat().reduced (1.0f);
-    g.setColour (boxColour);
-    g.fillRect (b);
-    g.setColour (boxOutline);
-    g.drawRect (b, 1.0f);
-    g.setColour (accentColour.withAlpha (0.55f));
-    g.drawRect (b.reduced (4.0f), 1.0f);
-
-    if (boxText.isNotEmpty())
-    {
-        g.setColour (accentColour);
-        g.setFont (mono (textSize));
-        g.drawText (boxText, getLocalBounds(), juce::Justification::centred);
-    }
-}
-
-GlitchTitle::GlitchTitle (const juce::String& text) : titleText (text)
-{
-    startTimerHz (18);
-}
-
-void GlitchTitle::paint (juce::Graphics& g)
-{
-    auto b = getLocalBounds().toFloat().reduced (1.0f);
-    g.setColour (boxColour);
-    g.fillRect (b);
-    g.setColour (boxOutline);
-    g.drawRect (b, 1.0f);
-    g.setColour (phosphorColour.withAlpha (0.55f));
-    g.drawRect (b.reduced (4.0f), 1.0f);
-
-    const auto area = getLocalBounds();
-    g.setFont (mono (28.0f));
-
-    // Base text.
-    g.setColour (phosphorColour);
-    g.drawText (titleText, area, juce::Justification::centred);
-
-    if (glitchFrames > 0)
-    {
-        // Colour split: red and cyan ghosts.
-        g.setColour (glitchColour.withAlpha (0.8f));
-        g.drawText (titleText, area.translated (-4, 0), juce::Justification::centred);
-        g.setColour (stereoColour.withAlpha (0.8f));
-        g.drawText (titleText, area.translated (4, 0), juce::Justification::centred);
-
-        // Sliced bands shifted sideways.
-        for (int k = 0; k < 3; ++k)
-        {
-            const int bandY = random.nextInt (juce::jmax (1, area.getHeight()));
-            const int bandH = 3 + random.nextInt (6);
-            const int dx    = random.nextInt (juce::Range<int> (-16, 17));
-
-            g.saveState();
-            g.reduceClipRegion (juce::Rectangle<int> (area.getX(), area.getY() + bandY, area.getWidth(), bandH));
-            g.setColour (textColour);
-            g.drawText (titleText, area.translated (dx, 0), juce::Justification::centred);
-            g.restoreState();
-        }
-    }
-}
-
-void GlitchTitle::timerCallback()
-{
-    if (glitchFrames > 0)
-    {
-        --glitchFrames;
-        repaint();   // the next frame, or the return to the clean title
-    }
-    else if (random.nextFloat() < 0.07f)
-    {
-        glitchFrames = 2 + random.nextInt (4);
-        repaint();
-    }
-}
-
 ScanlineOverlay::ScanlineOverlay()
 {
     setInterceptsMouseClicks (false, false);
@@ -152,7 +16,7 @@ void ScanlineOverlay::paint (juce::Graphics& g)
 {
     const auto b = getLocalBounds();
 
-    if (b.isEmpty())
+    if (b.isEmpty() || ancient::theme::overlayStrength <= 0.0f)
         return;
 
     if (! cache.isValid() || cache.getWidth() != b.getWidth() || cache.getHeight() != b.getHeight())
@@ -162,7 +26,7 @@ void ScanlineOverlay::paint (juce::Graphics& g)
 
     if (barY >= 0)
     {
-        g.setColour (phosphorColour.withAlpha (0.05f));
+        g.setColour (phosphorColour.withAlpha (0.05f * ancient::theme::overlayStrength));
         g.fillRect (0, barY, b.getWidth(), barHeight);
     }
 }
@@ -174,12 +38,12 @@ void ScanlineOverlay::renderCache (juce::Rectangle<int> b)
 
     // Vignette: darker towards the corners.
     juce::ColourGradient vignette (juce::Colours::transparentBlack, b.getCentre().toFloat(),
-                                   juce::Colours::black.withAlpha (0.55f), b.getBottomRight().toFloat(),
+                                   juce::Colours::black.withAlpha (0.55f * ancient::theme::overlayStrength), b.getBottomRight().toFloat(),
                                    true);
     g.setGradientFill (vignette);
     g.fillRect (b);
 
-    g.setColour (juce::Colours::black.withAlpha (0.14f));
+    g.setColour (juce::Colours::black.withAlpha (0.14f * ancient::theme::overlayStrength));
     for (int y = 0; y < b.getHeight(); y += 3)
         g.fillRect (0, y, b.getWidth(), 1);
 }
@@ -243,8 +107,7 @@ void KnobCell::paint (juce::Graphics& g)
     auto b = getLocalBounds().toFloat().reduced (1.0f);
 
     // Background glows in the section colour as the value rises.
-    g.setColour (boxColour.interpolatedWith (accent, 0.04f + 0.30f * v));
-    g.fillRect (b);
+    ancient::theme::fillSurface (g, b, boxColour.interpolatedWith (accent, 0.04f + 0.30f * v));
     g.setColour (boxOutline.interpolatedWith (accent, 0.15f + 0.6f * v));
     g.drawRect (b, 1.0f);
 
@@ -339,8 +202,7 @@ void KnobPage::paint (juce::Graphics& g)
 {
     // Dim background tinted with the section colour. The highlighted section is a little brighter.
     const auto b = getLocalBounds().toFloat().reduced (1.0f);
-    g.setColour (boxColour.interpolatedWith (sectionColour, highlighted ? 0.14f : 0.07f));
-    g.fillRect (b);
+    ancient::theme::fillSurface (g, b, boxColour.interpolatedWith (sectionColour, highlighted ? 0.14f : 0.07f));
     g.setColour (highlighted ? phosphorColour.withAlpha (0.7f) : boxOutline);
     g.drawRect (b, highlighted ? 2.0f : 1.0f);
 }

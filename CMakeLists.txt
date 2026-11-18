@@ -45,6 +45,8 @@ target_sources(AncientGlitch PRIVATE
     Source/PluginProcessor.cpp
     Source/PluginEditor.cpp
     Source/AncientUI.cpp
+    Source/Header.h
+    Source/Theme.h
     Source/Parameters.cpp
     Source/SampleBank.cpp
     Source/SampleCodec.cpp
@@ -79,6 +81,8 @@ target_sources(AncientGlitchTests PRIVATE
     Source/PluginProcessor.cpp
     Source/PluginEditor.cpp
     Source/AncientUI.cpp
+    Source/Header.h
+    Source/Theme.h
     Source/Parameters.cpp
     Source/SampleBank.cpp
     Source/SampleCodec.cpp

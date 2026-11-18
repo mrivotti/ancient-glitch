@@ -1,7 +1,7 @@
 // Offline tests. They drive the real processor with synthetic samples, no host needed.
 //
 //   AncientGlitchTests                   run every check (exit code = number of failed checks > 0 ? 1 : 0)
-//   AncientGlitchTests --snapshot=file.png   draw the editor to a PNG instead of running the checks
+//   AncientGlitchTests --snapshot=file.png [--skin=N]   draw the editor to a PNG instead of running the checks
 //   AncientGlitchTests --dump-wavs=dir   also write a few rendered scenarios to WAV files, for listening
 //
 // Build: cmake --build build --target AncientGlitchTests
@@ -16,6 +16,7 @@
 #include <string>
 #include <vector>
 #include "../Source/PluginProcessor.h"
+#include "../Source/Theme.h"
 
 namespace
 {
@@ -999,8 +1000,9 @@ void dumpWavs (const juce::File& dir)
 
 // Draws the editor to a PNG, to check the layout without a host. Pads C1 and F1 hold samples
 // and one pad is marked missing, the way an older project would leave it.
-int runSnapshot (const juce::File& file)
+int runSnapshot (const juce::File& file, int skin)
 {
+    ancient::theme::applySkin (skin);
     GlitchDrumProcessor proc;
 
     GlitchDrumProcessor maker;
@@ -1040,11 +1042,16 @@ int main (int argc, char** argv)
         }
     }
 
+    int skin = 0;
+    for (int i = 1; i < argc; ++i)
+        if (juce::String (argv[i]).startsWith ("--skin="))
+            skin = juce::String (argv[i]).fromFirstOccurrenceOf ("=", false, false).getIntValue();
+
     for (int i = 1; i < argc; ++i)
     {
         const juce::String arg (argv[i]);
         if (arg.startsWith ("--snapshot="))
-            return runSnapshot (juce::File::getCurrentWorkingDirectory().getChildFile (arg.fromFirstOccurrenceOf ("=", false, false)));
+            return runSnapshot (juce::File::getCurrentWorkingDirectory().getChildFile (arg.fromFirstOccurrenceOf ("=", false, false)), skin);
     }
 
     testBasics();

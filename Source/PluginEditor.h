@@ -4,6 +4,7 @@
 #include <array>
 #include <functional>
 #include "AncientUI.h"
+#include "Header.h"
 #include "PluginProcessor.h"
 
 // One pad: shows its MIDI note and sample name, flashes when hit,
@@ -39,14 +40,20 @@ private:
     float flash = 0.0f;
 };
 
-class GlitchDrumEditor : public juce::AudioProcessorEditor,
-                         public juce::FileDragAndDropTarget,
-                         private juce::ChangeListener,
-                         private juce::Timer
+// The whole interface in the current skin. Colours are read when the controls are built, so a skin change
+// builds a new panel (the editor below owns one).
+class GlitchDrumPanel : public juce::Component,
+                        public juce::FileDragAndDropTarget,
+                        private juce::ChangeListener,
+                        private juce::Timer
 {
 public:
-    explicit GlitchDrumEditor (GlitchDrumProcessor&);
-    ~GlitchDrumEditor() override;
+    explicit GlitchDrumPanel (GlitchDrumProcessor&);
+    ~GlitchDrumPanel() override;
+
+    static constexpr int designWidth = 1040, designHeight = 760;
+
+    std::function<void (int skin)> onSkinChosen;   // the skin picker was used
 
     void paint (juce::Graphics&) override;
     void resized() override;
@@ -76,9 +83,8 @@ private:
     juce::AudioThumbnailCache thumbnailCache { 4 };
     juce::AudioThumbnail thumbnail { 512, formatManager, thumbnailCache };
 
-    ui::GlitchTitle titleBox;
-    juce::Label presetLabel, sampleLabel;
-    juce::ComboBox presetBox;
+    ancient::theme::HeaderBar header;
+    juce::Label sampleLabel;
     juce::TextButton loadButton { "LOAD" };
     juce::TextButton clearButton { "CLEAR" };
 
@@ -94,6 +100,23 @@ private:
     juce::Rectangle<int> padsBounds, waveformBounds;
     int selectedSlot = 0;
     uint32_t lastRevision = 0;   // GlitchDrumProcessor::getSampleRevision() at the last refresh
+
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (GlitchDrumPanel)
+};
+
+class GlitchDrumEditor : public juce::AudioProcessorEditor
+{
+public:
+    explicit GlitchDrumEditor (GlitchDrumProcessor&);
+
+    void paint (juce::Graphics&) override;
+    void resized() override;
+
+private:
+    void buildPanel();
+
+    GlitchDrumProcessor& processor;
+    std::unique_ptr<GlitchDrumPanel> panel;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (GlitchDrumEditor)
 };
