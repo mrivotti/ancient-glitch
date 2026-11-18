@@ -62,6 +62,15 @@ build/AncientGlitchTests_artefacts/Release/AncientGlitchTests
 build/AncientGlitchTests_artefacts/Release/AncientGlitchTests --dump-wavs=out   # also write WAVs to listen to
 ```
 
+### Host validation
+
+`Tests/run-pluginval.sh` runs [pluginval](https://github.com/Tracktion/pluginval) on the built VST3 at strictness 10 with three random seeds (macOS only; it downloads pluginval into `build/` on first use). It opens and closes the editor, sets every parameter to extremes, saves and restores state, and plays audio at several sample rates and buffer sizes.
+
+```sh
+cmake --build build --target AncientGlitch_VST3
+Tests/run-pluginval.sh              # SKIP_GUI_TESTS=1 for machines with no display
+```
+
 ## Installing
 
 You don't need to copy the plugin anywhere. Add the build folder as a plugin location in your DAW:
