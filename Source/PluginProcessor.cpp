@@ -531,13 +531,21 @@ bool GlitchDrumProcessor::loadSample (int slot, const juce::File& file)
 
 void GlitchDrumProcessor::loadSampleAsync (int slot, const juce::File& file, std::function<void (bool)> onFinished)
 {
-    loadPool.addJob ([this, slot, file, callback = std::move (onFinished)]
+    loadPool.addJob ([this, slot, file, callback = std::move (onFinished),
+                      self = juce::WeakReference<GlitchDrumProcessor> (this)]
     {
         const bool ok = loadSample (slot, file);
 
-        // Only the result crosses back to the message thread, never the processor itself, so the
-        // callback is safe even if the plugin is closed first (the editor guards its own pointer).
-        juce::MessageManager::callAsync ([ok, callback] { if (callback) callback (ok); });
+        // Back on the message thread. The weak reference makes this safe if the plugin was closed
+        // in the meantime (the editor guards its own pointer in the callback).
+        juce::MessageManager::callAsync ([ok, callback, self]
+        {
+            if (ok && self != nullptr)
+                self->markProjectChanged();
+
+            if (callback)
+                callback (ok);
+        });
     });
 }
 
@@ -583,6 +591,17 @@ void GlitchDrumProcessor::clearSample (int slot)
         return;
 
     install (slot, nullptr);
+}
+
+void GlitchDrumProcessor::removeSample (int slot)
+{
+    clearSample (slot);
+    markProjectChanged();
+}
+
+void GlitchDrumProcessor::markProjectChanged()
+{
+    updateHostDisplay (ChangeDetails().withNonParameterStateChanged (true));
 }
 
 void GlitchDrumProcessor::markMissing (int slot, const juce::String& path)

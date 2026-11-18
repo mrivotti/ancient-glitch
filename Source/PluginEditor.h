@@ -17,11 +17,15 @@ public:
     void setInfo (const juce::String& noteName, const juce::String& fileName, bool selected, bool missing);
     void setFlash (float amount);
 
-    std::function<void (int)> onClicked;
+    std::function<void (int)> onClicked;       // left or right press: select this pad
+    std::function<void (int)> onPressed;       // left press: play the pad
+    std::function<void (int)> onReleased;
+    std::function<void (int)> onContextMenu;   // right press
     std::function<void (int, const juce::File&)> onFileDropped;
 
     void paint (juce::Graphics&) override;
     void mouseDown (const juce::MouseEvent&) override;
+    void mouseUp (const juce::MouseEvent&) override;
 
     bool isInterestedInFileDrag (const juce::StringArray& files) override;
     void filesDropped (const juce::StringArray& files, int x, int y) override;
@@ -30,6 +34,7 @@ private:
     int slot;
     juce::String note, file;
     bool isSelected = false;
+    bool pressed = false;     // a left press is down, so a release must send a note-off
     bool isMissing = false;   // the project refers to a file that could not be loaded
     float flash = 0.0f;
 };
@@ -54,6 +59,8 @@ private:
     void timerCallback() override;
 
     void chooseSample();
+    void removeSlot (int slot);
+    void showPadMenu (int slot);
     void selectSlot (int slot);
     void loadFileIntoSlot (int slot, const juce::File& file);
     void refreshFromProcessor();
@@ -73,6 +80,7 @@ private:
     juce::Label presetLabel, sampleLabel;
     juce::ComboBox presetBox;
     juce::TextButton loadButton { "LOAD" };
+    juce::TextButton clearButton { "CLEAR" };
 
     std::vector<std::unique_ptr<SamplePad>> pads;
     std::array<uint32_t, GlitchDrumProcessor::numSlots> lastHitCounts {};

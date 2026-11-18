@@ -6,9 +6,12 @@ A glitch drum sampler plugin (VST3, AU and Standalone) built with JUCE. Load a s
 
 **Pads.** The 16 pads map to MIDI notes C1 (36) through D#2 (51), with the lowest pad at the bottom-left of the grid. Each note plays its pad's sample as a one-shot. Note-offs are ignored, and hits can overlap (up to 16 voices, oldest voice stolen when full).
 
-**Loading samples.**
+**Playing pads.** Click a pad to select it and play it (a click plays at velocity 0.8). The on-screen keys play pads too.
+
+**Loading and removing samples.**
 - Click a pad to select it, then press **LOAD** to choose a file.
 - Drag a file onto a pad to load it there, or drop it anywhere else in the window to load it into the selected pad.
+- Press **CLEAR** to remove the selected pad's sample, or right-click a pad for a menu with **Load sample...** and **Remove sample**.
 - Supported formats: `.wav`, `.aif`, `.aiff`, `.flac`, `.mp3`, `.ogg`.
 
 The pad shows its note and file name. The waveform panel shows the selected pad's sample.
@@ -84,6 +87,7 @@ If the plugin doesn't appear, rescan. If it still doesn't show, check the DAW's 
 
 ## Known limitations
 
+- Pad clicks always play at velocity 0.8.
 - Pads have a fixed MIDI mapping. You can't change a pad's note yet.
 - Glitch controls apply to every pad. There are no per-pad settings.
 - Embedded samples make projects bigger (roughly half the size of the 24-bit audio). Float samples above full scale are clipped when saved.

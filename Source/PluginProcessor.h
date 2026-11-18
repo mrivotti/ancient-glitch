@@ -64,6 +64,10 @@ public:
     bool setSample (int slot, juce::AudioBuffer<float> audio, double sampleRate,
                     const juce::String& path = {}, const juce::String& name = {});
     void clearSample (int slot);
+
+    // User actions from the UI: like clearSample() and loadSampleAsync(), but they also tell the
+    // host the project changed, so it knows to offer saving. (Restoring a project must not.)
+    void removeSample (int slot);
     std::shared_ptr<const LoadedSample> getSample (int slot) const;
 
     // A project that refers to a file that could not be loaded: the pad stays empty, the path
@@ -135,6 +139,7 @@ private:
 
     static juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout();
     VoiceSettings readSettings();
+    void markProjectChanged();
     void install (int slot, std::shared_ptr<const LoadedSample>);
     void markMissing (int slot, const juce::String& path);
     void syncSamples();
@@ -177,5 +182,6 @@ private:
     // Last member: destroyed first, so background loads finish before anything they touch goes away.
     juce::ThreadPool loadPool { 1 };
 
+    JUCE_DECLARE_WEAK_REFERENCEABLE (GlitchDrumProcessor)
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (GlitchDrumProcessor)
 };
