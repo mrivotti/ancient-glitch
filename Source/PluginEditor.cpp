@@ -18,7 +18,10 @@ namespace
     {
         ancient::theme::fillSurface (g, b, boxColour);
         g.setColour (boxOutline.interpolatedWith (accent, 0.15f + 0.6f * strength));
-        g.drawRect (b, 1.0f);
+        ancient::theme::outlineSurface (g, b, 1.0f);
+
+        if (ancient::theme::skin().radius > 0.0f)   // brackets suit square corners only
+            return;
 
         g.setColour (accent.withAlpha (0.45f + 0.55f * strength));
         const auto r = b.reduced (3.0f);
