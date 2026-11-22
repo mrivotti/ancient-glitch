@@ -182,6 +182,7 @@ GlitchDrumPanel::GlitchDrumPanel (GlitchDrumProcessor& p)
     header.presets.setSelectedItemIndex (glitchProcessor.getCurrentPreset(), juce::dontSendNotification);
     header.presets.onChange = [this] { glitchProcessor.applyPreset (header.presets.getSelectedItemIndex()); };
     header.onSkinChosen = [this] (int index) { if (onSkinChosen) onSkinChosen (index); };
+    header.onFontSizeChosen = [this] (int index) { if (onFontSizeChosen) onFontSizeChosen (index); };
 
     sampleLabel.setFont (mono (14.0f));
     sampleLabel.setColour (juce::Label::textColourId, textColour);
@@ -535,6 +536,10 @@ void GlitchDrumEditor::buildPanel()
     panel->onSkinChosen = [this] (int index)
     {
         ancient::theme::changeSkin (this, index, [] (GlitchDrumEditor& e) { e.buildPanel(); });
+    };
+    panel->onFontSizeChosen = [this] (int index)
+    {
+        ancient::theme::changeFontSize (this, index, [] (GlitchDrumEditor& e) { e.buildPanel(); });
     };
 }
 
