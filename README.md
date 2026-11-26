@@ -39,6 +39,18 @@ You can type a value into any knob's readout (double-click it). Units are option
 
 If a pad's file can't be found (an older project whose file has moved), the pad is marked **MISSING** and keeps the file's path. Select the pad and press **LOAD** to choose the file again.
 
+## License
+
+Copyright (C) 2026 Mario.
+
+Ancient Glitch is free software, licensed under the **GNU Affero General Public License, version 3** (AGPLv3). The full text is in [`LICENSE`](LICENSE).
+
+In short: you may use, study, change and share it, including commercially, as long as anything you distribute that is based on it is also released under the AGPLv3, with its complete source code available to the people who receive it. If you run a modified version as a network service, the same applies to the people who use that service.
+
+It is built with the [JUCE](https://juce.com) framework, which is itself dual-licensed under the AGPLv3 and a commercial licence. Ancient Glitch uses JUCE under the AGPLv3, which is why it is released under it. Other software that JUCE bundles has its own licences, which JUCE lists in its repository.
+
+VST is a registered trademark of Steinberg Media Technologies GmbH.
+
 ## Building
 
 Requirements: CMake 3.22 or later, and Xcode command-line tools (macOS). JUCE 8.0.4 is fetched automatically on the first configure, so you need git and an internet connection then.
