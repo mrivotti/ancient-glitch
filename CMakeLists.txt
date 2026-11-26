@@ -33,8 +33,10 @@ else()
 endif()
 
 juce_add_plugin(AncientGlitch
-    COMPANY_NAME                "AncientGlitch"
-    PLUGIN_MANUFACTURER_CODE    Angl
+    COMPANY_NAME                "Ancient Audio"
+    COMPANY_WEBSITE             "https://audio.ancientbug.com"
+    BUNDLE_ID                   "com.ancientaudio.ancientglitch"
+    PLUGIN_MANUFACTURER_CODE    AnAu
     PLUGIN_CODE                 Gldr
     PRODUCT_NAME                "Ancient Glitch"
     FORMATS                     ${PLUGIN_FORMATS}
