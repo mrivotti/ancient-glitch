@@ -41,7 +41,7 @@ If a pad's file can't be found (an older project whose file has moved), the pad 
 
 ## License
 
-Copyright (C) 2026 Mario.
+Copyright (C) 2026 Ancient Bug.
 
 Ancient Glitch is free software, licensed under the **GNU Affero General Public License, version 3** (AGPLv3). The full text is in [`LICENSE`](LICENSE).
 
