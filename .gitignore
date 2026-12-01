@@ -1,3 +1,6 @@
 build/
 .cache/
 .DS_Store
+
+# Local Claude Code settings
+.claude/settings.json
