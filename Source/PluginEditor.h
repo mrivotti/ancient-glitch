@@ -95,9 +95,6 @@ private:
     juce::AudioThumbnail thumbnail { 512, formatManager, thumbnailCache };
 
     ancient::theme::HeaderBar header;
-    juce::Label sampleLabel;
-    juce::TextButton loadButton { "LOAD" };
-    juce::TextButton clearButton { "CLEAR" };
 
     juce::Label bankLabel;
     juce::TextButton prevBankButton { "<" }, nextBankButton { ">" };
