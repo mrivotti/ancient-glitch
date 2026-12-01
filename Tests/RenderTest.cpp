@@ -943,6 +943,24 @@ void testBanks()
     check (first == 0 && second == 1 && async.getCurrentBank() == bankFile ("Bank 2") && ! async.hasUnsavedBankChanges(),
            "a newer request replaces an older one");
 
+    // A new bank empties the pads, and previous and next then start from the ends of the same folder.
+    setParam (async, "pitch", 3.0f);
+    async.newBank();
+    bool empty = true;
+    for (int i = 0; i < GlitchDrumProcessor::numSlots; ++i)
+        empty = empty && async.getSample (i) == nullptr && async.getMissingPath (i).isEmpty();
+    check (empty && async.getCurrentBank() == juce::File() && ! async.hasUnsavedBankChanges(),
+           "a new bank is empty, unnamed and has nothing to save");
+    check (async.apvts.getRawParameterValue ("pitch")->load() == 3.0f, "and leaves the knobs alone");
+    async.newBank();   // twice must not move on to the folder above
+    check (async.getNeighbourBank (1) == bankFile ("Bank 1") && async.getNeighbourBank (-1) == bankFile ("Bank 10"),
+           "next and previous start from the first and last bank");
+    int cancelled = 0;
+    async.loadBankAsync (bankFile ("Bank 2"), [&cancelled] (bool) { ++cancelled; });
+    async.newBank();
+    juce::MessageManager::getInstance()->runDispatchLoopUntil (500);
+    check (cancelled == 0 && async.getSample (0) == nullptr, "and a bank still loading does not fill it");
+
     folder.deleteRecursively();
 }
 

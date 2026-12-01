@@ -90,6 +90,10 @@ public:
     // the message thread. A later request (or opening a project) cancels this one, and then it is not called.
     void loadBankAsync (const juce::File&, std::function<void (bool)> onFinished);
 
+    // Starts a new bank: empties all the pads. Previous and next then start from the first or last bank in the folder
+    // last used. Cancels a bank still loading.
+    void newBank();
+
     juce::File getCurrentBank() const;   // the bank last loaded or saved, if any
 
     // The bank before (-1) or after (+1) the last one asked for, by name, in its folder, wrapping round. With none

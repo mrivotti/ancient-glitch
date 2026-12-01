@@ -207,7 +207,7 @@ GlitchDrumPanel::GlitchDrumPanel (GlitchDrumProcessor& p)
     bankLabel.setFont (mono (14.0f));
     bankLabel.setColour (juce::Label::textColourId, textColour);
 
-    for (auto* b : { &prevBankButton, &nextBankButton, &saveBankButton, &loadBankButton })
+    for (auto* b : { &prevBankButton, &nextBankButton, &newBankButton, &saveBankButton, &loadBankButton })
     {
         b->setColour (juce::TextButton::buttonColourId, boxColour.brighter (0.05f));
         b->setColour (juce::TextButton::textColourOffId, phosphorColour);
@@ -218,10 +218,12 @@ GlitchDrumPanel::GlitchDrumPanel (GlitchDrumProcessor& p)
 
     prevBankButton.setTooltip ("Previous bank");
     nextBankButton.setTooltip ("Next bank");
+    newBankButton.setTooltip ("Start a new bank with all the pads empty");
     saveBankButton.setTooltip ("Save the samples on all the pads to a file");
     loadBankButton.setTooltip ("Replace all the pads with a saved bank");
     prevBankButton.onClick = [this] { stepBank (-1); };
     nextBankButton.onClick = [this] { stepBank (1); };
+    newBankButton.onClick = [this] { startNewBank(); };
     saveBankButton.onClick = [this] { saveBankAs(); };
     loadBankButton.onClick = [this] { chooseBank(); };
 
@@ -324,6 +326,8 @@ void GlitchDrumPanel::resized()
     loadBankButton.setBounds (bankRow.removeFromRight (130).reduced (0, 2));
     bankRow.removeFromRight (8);
     saveBankButton.setBounds (bankRow.removeFromRight (130).reduced (0, 2));
+    bankRow.removeFromRight (8);
+    newBankButton.setBounds (bankRow.removeFromRight (130).reduced (0, 2));
     bankLabel.setBounds (bankRow.reduced (8, 0));
 
     area.removeFromTop (gap - 4);
@@ -554,7 +558,7 @@ void GlitchDrumPanel::ask (const juce::String& title, const juce::String& messag
         });
 }
 
-void GlitchDrumPanel::confirmReplacingPads (std::function<void()> proceed)
+void GlitchDrumPanel::confirmReplacingPads (const juce::String& consequence, std::function<void()> proceed)
 {
     if (! glitchProcessor.hasUnsavedBankChanges())
     {
@@ -562,8 +566,19 @@ void GlitchDrumPanel::confirmReplacingPads (std::function<void()> proceed)
         return;
     }
 
-    ask ("Replace the pads?", "The samples on the pads are not saved in a bank. Loading a bank replaces them.",
+    ask ("Replace the pads?", "The samples on the pads are not saved in a bank. " + consequence,
          "Replace", std::move (proceed));
+}
+
+void GlitchDrumPanel::startNewBank()
+{
+    confirmReplacingPads ("A new bank empties them.", [this]
+    {
+        glitchProcessor.newBank();
+        bankMessage = {};
+        selectedSlot = 0;
+        refreshFromProcessor();
+    });
 }
 
 void GlitchDrumPanel::saveBankAs()
@@ -613,7 +628,7 @@ void GlitchDrumPanel::saveBankTo (const juce::File& file)
 
 void GlitchDrumPanel::chooseBank()
 {
-    confirmReplacingPads ([this]
+    confirmReplacingPads ("Loading a bank replaces them.", [this]
     {
         auto start = glitchProcessor.getCurrentBank();
 
@@ -643,7 +658,7 @@ void GlitchDrumPanel::stepBank (int direction)
         return;
     }
 
-    confirmReplacingPads ([this, direction]
+    confirmReplacingPads ("Loading a bank replaces them.", [this, direction]
     {
         const auto file = glitchProcessor.getNeighbourBank (direction);
 
