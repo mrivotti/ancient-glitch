@@ -189,21 +189,6 @@ GlitchDrumPanel::GlitchDrumPanel (GlitchDrumProcessor& p)
     header.onSkinChosen = [this] (int index) { if (onSkinChosen) onSkinChosen (index); };
     header.onFontSizeChosen = [this] (int index) { if (onFontSizeChosen) onFontSizeChosen (index); };
 
-    sampleLabel.setFont (mono (14.0f));
-    sampleLabel.setColour (juce::Label::textColourId, textColour);
-
-    loadButton.setColour (juce::TextButton::buttonColourId, boxColour.brighter (0.05f));
-    loadButton.setColour (juce::TextButton::buttonOnColourId, phosphorColour.withAlpha (0.25f));
-    loadButton.setColour (juce::TextButton::textColourOffId, phosphorColour);
-    loadButton.setColour (juce::TextButton::textColourOnId, textColour);
-    loadButton.onClick = [this] { chooseSample(); };
-
-    clearButton.setColour (juce::TextButton::buttonColourId, boxColour.brighter (0.05f));
-    clearButton.setColour (juce::TextButton::buttonOnColourId, glitchColour.withAlpha (0.25f));
-    clearButton.setColour (juce::TextButton::textColourOffId, glitchColour);
-    clearButton.setColour (juce::TextButton::textColourOnId, textColour);
-    clearButton.onClick = [this] { removeSlot (selectedSlot); };
-
     bankLabel.setFont (mono (14.0f));
     bankLabel.setColour (juce::Label::textColourId, textColour);
 
@@ -252,9 +237,7 @@ GlitchDrumPanel::GlitchDrumPanel (GlitchDrumProcessor& p)
         pads.push_back (std::move (pad));
     }
 
-    for (auto* c : { static_cast<juce::Component*> (&header), static_cast<juce::Component*> (&sampleLabel),
-                     static_cast<juce::Component*> (&loadButton), static_cast<juce::Component*> (&clearButton),
-                     static_cast<juce::Component*> (&mainPage),
+    for (auto* c : { static_cast<juce::Component*> (&header), static_cast<juce::Component*> (&mainPage),
                      static_cast<juce::Component*> (&stutterPage), static_cast<juce::Component*> (&crushPage),
                      static_cast<juce::Component*> (&chaosPage), static_cast<juce::Component*> (&mixPage),
                      static_cast<juce::Component*> (&keyboard),
@@ -294,8 +277,12 @@ void GlitchDrumPanel::paint (juce::Graphics& g)
     {
         g.setFont (mono (14.0f));
         g.setColour (boxOutline.brighter (0.6f));
-        g.drawText ("NO SIGNAL - select a pad and load a sample, or drop a file on it",
-                    waveformBounds.reduced (14, 0), juce::Justification::centred, true);
+        const auto missing = glitchProcessor.getMissingPath (selectedSlot);
+        const auto hint = missing.isNotEmpty()
+                              ? "MISSING " + juce::File (missing).getFileName() + " - right-click the pad to choose it again"
+                              : juce::String ("NO SIGNAL - right-click a pad to load a sample, or drop a file on it");
+
+        g.drawText (hint, waveformBounds.reduced (14, 0), juce::Justification::centred, true);
     }
     else
     {
@@ -332,17 +319,8 @@ void GlitchDrumPanel::resized()
 
     area.removeFromTop (gap - 4);
 
-    // Sample name and load button.
-    auto sampleRow = area.removeFromTop (34);
-    loadButton.setBounds (sampleRow.removeFromRight (130).reduced (0, 2));
-    sampleRow.removeFromRight (8);
-    clearButton.setBounds (sampleRow.removeFromRight (110).reduced (0, 2));
-    sampleLabel.setBounds (sampleRow.reduced (8, 0));
-
-    area.removeFromTop (gap - 4);
-
     // Body: 4x4 pads on the left, waveform on the right.
-    auto body = area.removeFromTop (340);
+    auto body = area.removeFromTop (382);
     padsBounds = body.removeFromLeft (552);
     body.removeFromLeft (gap);
     waveformBounds = body;
@@ -491,8 +469,8 @@ void GlitchDrumPanel::selectSlot (int slot)
 
 void GlitchDrumPanel::loadFileIntoSlot (int slot, const juce::File& file)
 {
-    bankMessage = {};
-    sampleLabel.setText ("Loading " + file.getFileName() + "...", juce::dontSendNotification);
+    bankMessage = "Loading " + file.getFileName() + "...";
+    showBankName();
 
     // Decoding happens off the message thread, so a long mp3 can't freeze the window.
     glitchProcessor.loadSampleAsync (slot, file,
@@ -503,14 +481,13 @@ void GlitchDrumPanel::loadFileIntoSlot (int slot, const juce::File& file)
 
             if (! ok)
             {
-                safe->showSelectedSlot();
-                safe->sampleLabel.setText ("Could not read " + file.getFileName()
-                                               + " (unsupported, or longer than "
-                                               + juce::String ((int) GlitchDrumProcessor::maxSampleSeconds) + " s)",
-                                           juce::dontSendNotification);
+                safe->bankMessage = "Could not read " + file.getFileName() + " (unsupported, or longer than "
+                                    + juce::String ((int) GlitchDrumProcessor::maxSampleSeconds) + " s)";
+                safe->showBankName();
                 return;
             }
 
+            safe->bankMessage = {};
             safe->selectedSlot = slot;
             safe->refreshFromProcessor();
         });
@@ -685,30 +662,15 @@ void GlitchDrumPanel::loadBankFile (const juce::File& file)
 
 void GlitchDrumPanel::showSelectedSlot()
 {
-    const auto note = noteNameFor (GlitchDrumProcessor::baseNote + selectedSlot);
     const auto sample = glitchProcessor.getSample (selectedSlot);
-    const auto missing = glitchProcessor.getMissingPath (selectedSlot);
 
     thumbnail.clear();
-    clearButton.setEnabled (sample != nullptr || missing.isNotEmpty());
 
     if (sample != nullptr)
     {
-        sampleLabel.setText (note + ": " + sample->name, juce::dontSendNotification);
-
         // The waveform comes from the audio in memory, so it is right even if the file has moved.
         thumbnail.reset (sample->audio.getNumChannels(), sample->sampleRate, sample->audio.getNumSamples());
         thumbnail.addBlock (0, sample->audio, 0, sample->audio.getNumSamples());
-    }
-    else if (missing.isNotEmpty())
-    {
-        sampleLabel.setText (note + ": MISSING " + juce::File (missing).getFileName()
-                                 + " - press LOAD to choose it again",
-                             juce::dontSendNotification);
-    }
-    else
-    {
-        sampleLabel.setText (note + ": empty", juce::dontSendNotification);
     }
 
     repaint();

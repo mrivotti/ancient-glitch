@@ -9,9 +9,9 @@ A glitch drum sampler plugin (VST3, AU and Standalone) built with JUCE. Load a s
 **Playing pads.** Click a pad to select it and play it (a click plays at velocity 0.8). The on-screen keys play pads too.
 
 **Loading and removing samples.**
-- Click a pad to select it, then press **LOAD** to choose a file.
+- Right-click a pad and choose **Load sample...** to pick a file.
 - Drag a file onto a pad to load it there, or drop it anywhere else in the window to load it into the selected pad.
-- Press **CLEAR** to remove the selected pad's sample, or right-click a pad for a menu with **Load sample...** and **Remove sample**.
+- Right-click a pad and choose **Remove sample** to empty it.
 - Supported formats: `.wav`, `.aif`, `.aiff`, `.flac`, `.mp3`, `.ogg`.
 
 The pad shows its note and file name. The waveform panel shows the selected pad's sample.
@@ -40,7 +40,7 @@ You can type a value into any knob's readout (double-click it). Units are option
 
 **Saving.** A project stores its samples inside it (as lossless FLAC), together with the parameters and selected preset, so it opens on another machine or after you move the original files. Each sample can be at most 60 seconds long. Projects saved by older builds, which only stored file paths, still open: their samples are loaded from those paths, and once saved again they are embedded.
 
-If a pad's file can't be found (an older project whose file has moved), the pad is marked **MISSING** and keeps the file's path. Select the pad and press **LOAD** to choose the file again.
+If a pad's file can't be found (an older project whose file has moved), the pad is marked **MISSING** and keeps the file's path. Right-click the pad and choose **Load sample...** to pick the file again.
 
 ## License
 
