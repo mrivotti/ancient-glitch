@@ -537,6 +537,73 @@ void testPresets()
     check (bad == 0, "every preset renders finite, audible, and within full scale");
 }
 
+void testMix()
+{
+    std::printf ("Mix\n");
+
+    const std::vector<Event> events { { 0, 36 }, { 9000, 36, 70 } };
+    auto glitched = [] (GlitchDrumProcessor& p)
+    {
+        setParam (p, "pitch", -7.0f);
+        setParam (p, "slice", 30.0f);
+        setParam (p, "repeats", 4);
+        setParam (p, "bits", 4);
+        setParam (p, "downsample", 5);
+        setParam (p, "start", 0.2f);
+        setParam (p, "reverse", 1.0f);
+        setParam (p, "chaos", 0.5f);
+    };
+    auto run = [&events] (float mix, auto&& configure)
+    {
+        GlitchDrumProcessor proc;
+        proc.setSample (0, kickSample(), 44100.0);
+        configure (proc);
+        setParam (proc, "mix", mix);
+        return render (proc, 256, 36000, events);
+    };
+    auto largestDifference = [] (const std::vector<float>& a, const std::vector<float>& b)
+    {
+        double d = 0.0;
+        for (size_t i = 0; i < a.size(); ++i)
+            d = std::max (d, (double) std::abs (a[i] - b[i]));
+        return d;
+    };
+
+    const auto clean = run (1.0f, [] (GlitchDrumProcessor&) {});
+    const auto dry = run (0.0f, glitched);
+    const auto half = run (0.5f, glitched);
+    const auto wet = run (1.0f, glitched);
+
+    check (largestDifference (dry.left, clean.left) < 1.0e-6,
+           fmt ("at 0%% the glitch controls are not heard (largest difference %.8f)", largestDifference (dry.left, clean.left)));
+    check (largestDifference (wet.left, clean.left) > 0.05, "at 100% they are");
+
+    std::vector<float> average (dry.left.size());
+    for (size_t i = 0; i < average.size(); ++i)
+        average[i] = 0.5f * (dry.left[i] + wet.left[i]);
+    check (largestDifference (half.left, average) < 1.0e-5,
+           fmt ("at 50%% the two are blended equally (largest difference %.8f)", largestDifference (half.left, average)));
+
+    GlitchDrumProcessor proc;
+    setParam (proc, "mix", 0.3f);
+    proc.applyPreset (1);
+    check (proc.apvts.getRawParameterValue ("mix")->load() == 1.0f, "a preset sets Mix to 100%");
+
+    // A project saved before Mix existed has no value for it.
+    juce::MemoryBlock saved;
+    {
+        auto tree = GlitchDrumProcessor().apvts.copyState();
+        for (int i = tree.getNumChildren(); --i >= 0;)
+            if (tree.getChild (i).getProperty ("id").toString() == "mix")
+                tree.removeChild (i, nullptr);
+        std::unique_ptr<juce::XmlElement> xml (tree.createXml());
+        juce::AudioProcessor::copyXmlToBinary (*xml, saved);
+    }
+    setParam (proc, "mix", 0.3f);
+    proc.setStateInformation (saved.getData(), (int) saved.getSize());
+    check (proc.apvts.getRawParameterValue ("mix")->load() == 1.0f, "a project without Mix opens at 100%");
+}
+
 void testTailAndLayouts()
 {
     std::printf ("Tail and channel layouts\n");
@@ -793,6 +860,92 @@ struct ChangeCounter : juce::AudioProcessorListener
     }
 };
 
+void testBanks()
+{
+    std::printf ("Banks\n");
+
+    auto folder = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("ancient-glitch-bank-tests");
+    folder.deleteRecursively();
+    folder.createDirectory();
+    auto bankFile = [&folder] (const char* name) { return folder.getChildFile (juce::String (name) + ".agbank"); };
+    const std::vector<Event> events { { 0, 36 }, { 6000, 39, 90 } };
+    auto fill = [] (GlitchDrumProcessor& p)
+    {
+        p.setSample (0, kickSample(), 44100.0, "/nonexistent/kick.wav", "kick.wav");
+        p.setSample (3, sineSample (500.0, 44100.0, 0.3), 44100.0, "/nonexistent/tone.wav", "tone.wav");
+    };
+
+    GlitchDrumProcessor maker;
+    check (! maker.hasUnsavedBankChanges(), "empty pads have nothing to save");
+    fill (maker);
+    check (maker.hasUnsavedBankChanges(), "loading samples is an unsaved change");
+    const auto original = render (maker, 256, 20000, events);
+    check (maker.saveBank (bankFile ("Bank 2")), "a bank can be saved");
+    check (! maker.hasUnsavedBankChanges() && maker.getCurrentBank() == bankFile ("Bank 2"), "and is then the current, saved bank");
+
+    GlitchDrumProcessor proc;
+    proc.setSample (7, sineSample (200.0, 44100.0, 0.2), 44100.0);
+    setParam (proc, "pitch", 5.0f);
+    check (proc.loadBank (bankFile ("Bank 2")), "and loaded");
+    check (proc.getSample (7) == nullptr && proc.getSample (0) != nullptr && proc.getSample (3) != nullptr
+               && proc.getSample (3)->name == "tone.wav",
+           "it replaces all the pads, empty ones included, without the original files");
+    check (proc.apvts.getRawParameterValue ("pitch")->load() == 5.0f, "the knobs are left alone");
+    setParam (proc, "pitch", 0.0f);
+    const auto loaded = render (proc, 256, 20000, events);
+    double difference = 0.0;
+    for (size_t i = 0; i < loaded.left.size(); ++i)
+        difference = std::max (difference, (double) std::abs (loaded.left[i] - original.left[i]));
+    check (difference < 1.0e-5, fmt ("it sounds the same (largest difference %.7f)", difference));
+
+    // Broken files leave the pads as they were.
+    bankFile ("junk").replaceWithText ("this is not a bank");
+    juce::MemoryBlock whole;
+    bankFile ("Bank 2").loadFileAsData (whole);
+    bankFile ("short").replaceWithData (whole.getData(), whole.getSize() / 2);
+    check (! proc.loadBank (bankFile ("junk")) && ! proc.loadBank (bankFile ("short")) && ! proc.loadBank (bankFile ("absent")),
+           "a file that is not a whole bank is refused");
+    check (proc.getSample (0) != nullptr && proc.getCurrentBank() == bankFile ("Bank 2"), "and changes nothing");
+    bankFile ("junk").deleteFile();
+    bankFile ("short").deleteFile();
+
+    // Previous and next go by name, with numbers in order, and wrap round.
+    maker.saveBank (bankFile ("Bank 10"));
+    maker.saveBank (bankFile ("Bank 1"));
+    proc.loadBank (bankFile ("Bank 2"));
+    check (proc.getNeighbourBank (1) == bankFile ("Bank 10") && proc.getNeighbourBank (-1) == bankFile ("Bank 1"),
+           "next and previous follow the names");
+    proc.loadBank (bankFile ("Bank 10"));
+    check (proc.getNeighbourBank (1) == bankFile ("Bank 1"), "and wrap round");
+
+    // The project remembers its bank, and whether the pads have changed since.
+    {
+        GlitchDrumProcessor restored;
+        const auto state = stateOf (proc);
+        restored.setStateInformation (state.getData(), (int) state.getSize());
+        check (restored.getCurrentBank() == bankFile ("Bank 10") && ! restored.hasUnsavedBankChanges(),
+               "a project reopens with its bank");
+        restored.clearSample (0);
+        const auto edited = stateOf (restored);
+        GlitchDrumProcessor again;
+        again.setStateInformation (edited.getData(), (int) edited.getSize());
+        check (again.hasUnsavedBankChanges() && again.getSample (0) == nullptr, "and with its unsaved changes");
+    }
+
+    // In the background: only the last bank asked for is applied.
+    GlitchDrumProcessor async;
+    int first = 0, second = 0;
+    async.loadBankAsync (bankFile ("Bank 1"), [&first] (bool) { ++first; });
+    async.loadBankAsync (bankFile ("Bank 2"), [&second] (bool ok) { second += ok ? 1 : 100; });
+    check (async.getNeighbourBank (1) == bankFile ("Bank 10"), "stepping moves on from a bank still loading");
+    for (int i = 0; i < 200 && second == 0; ++i)
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (20);
+    check (first == 0 && second == 1 && async.getCurrentBank() == bankFile ("Bank 2") && ! async.hasUnsavedBankChanges(),
+           "a newer request replaces an older one");
+
+    folder.deleteRecursively();
+}
+
 void testPadsAndRemoval()
 {
     std::printf ("Playing and removing pads\n");
@@ -903,6 +1056,7 @@ void testParameterText()
         { "slice", 60, "60.0 ms" },   { "slice", 250, "250 ms" },
         { "start", 0.5f, "50%" },     { "chaos", 0.25f, "25%" },
         { "repeats", 0, "Off" },      { "repeats", 4, "4x" },
+        { "mix", 0.4f, "40%" },
         { "bits", 8, "8 bit" },       { "downsample", 3, "3x" },
     };
 
@@ -1062,9 +1216,11 @@ int main (int argc, char** argv)
     testClicks();
     testHeadroom();
     testPresets();
+    testMix();
     testTailAndLayouts();
     testSampleLifetime();
     testPersistence();
+    testBanks();
     testPadsAndRemoval();
     testParameterText();
 

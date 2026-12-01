@@ -107,6 +107,14 @@ juce::AudioProcessorValueTreeState::ParameterLayout createLayout()
                 },
                 [] (const String& t) { return t.containsIgnoreCase ("inf") ? 0.0f : Decibels::decibelsToGain (t.getFloatValue()); });
 
+    // Blend of the clean sample (0) and the glitched one (1). Added after the first release, hence version hint 2:
+    // Audio Units list newer parameters after the older ones. The default leaves older projects as they were.
+    params.push_back (std::make_unique<AudioParameterFloat> (ParameterID { id::mix, 2 }, "Mix",
+        NormalisableRange<float> (0.0f, 1.0f), 1.0f,
+        AudioParameterFloatAttributes()
+            .withStringFromValueFunction ([] (float v, int) { return String (roundToInt (v * 100.0f)) + "%"; })
+            .withValueFromStringFunction ([] (const String& t) { return t.getFloatValue() / 100.0f; })));
+
     return { params.begin(), params.end() };
 }
 
@@ -125,6 +133,7 @@ VoiceSettings readSettings (juce::AudioProcessorValueTreeState& apvts)
     s.chaos      = value (id::chaos);
     s.reverse    = value (id::reverse) >= 0.5f;
     s.gain       = value (id::gain);
+    s.mix        = value (id::mix);
     return s;
 }
 
@@ -163,5 +172,6 @@ void applyPreset (juce::AudioProcessorValueTreeState& apvts, int index)
     set (id::decay, p.decayMs);
     set (id::reverse, p.reverse ? 1.0f : 0.0f);
     set (id::gain, p.gain);
+    set (id::mix, 1.0f);   // a preset is heard in full
 }
 }

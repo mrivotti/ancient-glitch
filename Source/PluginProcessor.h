@@ -76,6 +76,29 @@ public:
     void applyPreset (int index);
     int getCurrentPreset() const { return currentPreset; }
 
+    //==== Banks: the samples on all the pads, saved to one file =======
+    static constexpr const char* bankExtension = ".agbank";
+    static juce::File banksDirectory();   // where SAVE BANK starts out
+
+    // Writes the pads to a file, audio included. Message thread.
+    bool saveBank (const juce::File&);
+
+    // Replaces all the pads with a bank's. Returns false, leaving the pads alone, if the file is not a readable bank.
+    bool loadBank (const juce::File&);
+
+    // The same for the UI: reads on a background thread, and tells the host the project changed. onFinished runs on
+    // the message thread. A later request (or opening a project) cancels this one, and then it is not called.
+    void loadBankAsync (const juce::File&, std::function<void (bool)> onFinished);
+
+    juce::File getCurrentBank() const;   // the bank last loaded or saved, if any
+
+    // The bank before (-1) or after (+1) the last one asked for, by name, in its folder, wrapping round. With none
+    // yet, the first or last in banksDirectory(). Returns an empty File if the folder holds no banks.
+    juce::File getNeighbourBank (int direction) const;
+
+    // True if the pads hold something that has changed since a bank was last loaded or saved.
+    bool hasUnsavedBankChanges() const;
+
     // Incremented on every hit of a pad, so the UI can flash it.
     uint32_t getPadHits (int slot) const { return engine.getPadHits (slot); }
 
@@ -83,12 +106,31 @@ public:
     juce::MidiKeyboardState keyboardState;
 
 private:
+    // What one pad is to hold: a sample, or the path of one that could not be read, or nothing.
+    struct PadContent
+    {
+        std::shared_ptr<const LoadedSample> sample;
+        juce::String missingPath;
+    };
+    using PadContents = std::array<PadContent, (size_t) numSlots>;
+
     void markProjectChanged();
+    std::shared_ptr<const LoadedSample> readSampleFile (const juce::File&);
+    void appendSampleNodes (juce::ValueTree&) const;
+    PadContents readSampleNodes (const std::vector<juce::ValueTree>&);
+    bool readBank (const juce::File&, PadContents&);
+    void applyBank (const juce::File&, const PadContents&);
+    void install (const PadContents&);
 
     juce::AudioFormatManager formatManager;
     SampleBank bank;
     GlitchEngine engine { bank };
     int currentPreset = 0;
+
+    juce::CriticalSection bankLock;   // guards the two files (never taken by the audio thread)
+    juce::File currentBank, browsedBank;   // browsedBank: where previous and next step from
+    std::atomic<uint32_t> cleanRevision { 0 };   // the sample revision that matches a saved bank
+    std::atomic<uint32_t> bankRequest { 0 };     // only the latest bank asked for is applied
 
     // Last member: destroyed first, so background loads finish before anything they touch goes away.
     juce::ThreadPool loadPool { 1 };

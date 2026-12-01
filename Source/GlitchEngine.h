@@ -14,10 +14,11 @@ public:
 
     explicit GlitchEngine (SampleBank&);
 
-    // Resets all voices and the chaos generator. `initialGain` is the gain at the start of playback.
-    void prepare (double sampleRate, float initialGain);
+    // Resets all voices and the chaos generator. The gain and mix are those at the start of playback.
+    void prepare (double sampleRate, float initialGain, float initialMix);
 
     void setGainTarget (float gain) { gainSmoother.setTargetValue (gain); }
+    void setMixTarget (float mix) { mixSmoother.setTargetValue (mix); }
 
     // Starts a hit on a pad. A free voice is used, or the oldest is stolen.
     void trigger (const VoiceSettings&, int slot, int velocity);
@@ -29,12 +30,23 @@ public:
     uint32_t getPadHits (int slot) const { return padHits[(size_t) slot].load(); }
 
 private:
+    // Any jump in a signal (loop point, voice steal, sample end) is replaced by a short exponential glide,
+    // so it cannot click. The clean and the glitched signal jump at different times, so each has its own.
+    struct Declick
+    {
+        bool smoothNext = false;    // the next output frame follows a jump and must be eased
+        float lastLeft = 0.0f, lastRight = 0.0f;       // previous output frame
+        float offsetLeft = 0.0f, offsetRight = 0.0f;   // jump still being eased away
+
+        void process (float& left, float& right, float coeff);
+        bool settled() const { return std::abs (offsetLeft) < 1.0e-6f && std::abs (offsetRight) < 1.0e-6f; }
+    };
+
     struct Voice
     {
         std::shared_ptr<const LoadedSample> sample;
         bool active = false;        // the slot is in use: playing, or still gliding to silence
         bool playing = false;       // the source is still producing sound
-        bool smoothNext = false;    // the next output frame follows a jump and must be eased
         int slot = 0;               // which pad's sample this is (to tell if it was replaced)
         bool reverse = false;
         bool stuttering = false;
@@ -47,8 +59,12 @@ private:
         int repeatsLeft = 0;
         double envelope = 0.0;
         float attack = 0.0f;        // 0..1 onset ramp
-        float lastLeft = 0.0f, lastRight = 0.0f;       // previous output frame
-        float declickLeft = 0.0f, declickRight = 0.0f; // jump still being eased away
+        Declick glitchDeclick, cleanDeclick;
+        // The clean signal for the Mix control: the whole sample, forward, at its own pitch.
+        bool cleanPlaying = false;
+        double cleanPos = 0.0;      // in source samples
+        double cleanIncrement = 1.0;
+        dsp::AntiAliasKernel cleanAntiAlias;
         double envelopeDecay = 0.999;
         float velocityGain = 1.0f;
         int holdCounter = 0;
@@ -63,7 +79,7 @@ private:
     static constexpr double declickSeconds = 0.0015;      // time constant of the jump glide
 
     void releaseVoiceSample (Voice&);
-    void renderVoiceFrame (Voice&, float& left, float& right, const VoiceSettings&);
+    void renderVoiceFrame (Voice&, float& left, float& right, const VoiceSettings&, float mix);
 
     SampleBank& bank;
     std::array<std::atomic<uint32_t>, SampleBank::numSlots> padHits {};
@@ -73,5 +89,5 @@ private:
     double hostSampleRate = 44100.0;
     float attackStep = 0.02f;
     float declickCoeff = 0.99f;
-    juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear> gainSmoother;
+    juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear> gainSmoother, mixSmoother;
 };

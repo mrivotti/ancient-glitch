@@ -3,7 +3,7 @@
 
 GlitchEngine::GlitchEngine (SampleBank& b) : bank (b) {}
 
-void GlitchEngine::prepare (double sampleRate, float initialGain)
+void GlitchEngine::prepare (double sampleRate, float initialGain, float initialMix)
 {
     hostSampleRate = sampleRate;
     attackStep   = (float) (1.0 / (attackSeconds * sampleRate));
@@ -18,6 +18,8 @@ void GlitchEngine::prepare (double sampleRate, float initialGain)
 
     gainSmoother.reset (sampleRate, 0.02);
     gainSmoother.setCurrentAndTargetValue (initialGain);
+    mixSmoother.reset (sampleRate, 0.02);
+    mixSmoother.setCurrentAndTargetValue (initialMix);
 }
 
 void GlitchEngine::releaseVoiceSample (Voice& v)
@@ -70,8 +72,9 @@ void GlitchEngine::trigger (const VoiceSettings& s, int slot, int velocity)
 
         // The new voice takes over from where the old one's output was, then eases to its own.
         stolen = true;
-        carryLeft = target->lastLeft;
-        carryRight = target->lastRight;
+        const float mix = mixSmoother.getCurrentValue();
+        carryLeft  = target->glitchDeclick.lastLeft * mix + target->cleanDeclick.lastLeft * (1.0f - mix);
+        carryRight = target->glitchDeclick.lastRight * mix + target->cleanDeclick.lastRight * (1.0f - mix);
     }
 
     Voice& v = *target;
@@ -102,14 +105,20 @@ void GlitchEngine::trigger (const VoiceSettings& s, int slot, int velocity)
 
     v.velocityGain = (float) velocity / 127.0f;
     v.playing      = v.regionLength >= 1.0;
+    v.cleanIncrement = sourceRate / hostSampleRate;
+    dsp::designAntiAliasKernel (v.cleanAntiAlias, v.cleanIncrement);
+    v.cleanPlaying = length >= 1;
     v.active       = v.playing;
     v.age          = ++voiceCounter;
 
     if (stolen && v.active)
     {
-        v.lastLeft = carryLeft;
-        v.lastRight = carryRight;
-        v.smoothNext = true;
+        for (auto* declick : { &v.glitchDeclick, &v.cleanDeclick })
+        {
+            declick->lastLeft = carryLeft;
+            declick->lastRight = carryRight;
+            declick->smoothNext = true;
+        }
     }
 }
 
@@ -126,6 +135,7 @@ void GlitchEngine::renderRange (juce::AudioBuffer<float>& buffer, int from, int 
     if (! anyActive)
     {
         gainSmoother.skip (to - from);
+        mixSmoother.skip (to - from);
         return;
     }
 
@@ -135,6 +145,7 @@ void GlitchEngine::renderRange (juce::AudioBuffer<float>& buffer, int from, int 
     for (int i = from; i < to; ++i)
     {
         float sumLeft = 0.0f, sumRight = 0.0f;
+        const float mix = mixSmoother.getNextValue();
 
         for (auto& v : voices)
         {
@@ -142,7 +153,7 @@ void GlitchEngine::renderRange (juce::AudioBuffer<float>& buffer, int from, int 
                 continue;
 
             float l = 0.0f, r = 0.0f;
-            renderVoiceFrame (v, l, r, s);
+            renderVoiceFrame (v, l, r, s, mix);
             sumLeft += l;
             sumRight += r;
         }
@@ -163,16 +174,49 @@ void GlitchEngine::renderRange (juce::AudioBuffer<float>& buffer, int from, int 
     }
 }
 
-void GlitchEngine::renderVoiceFrame (Voice& v, float& left, float& right, const VoiceSettings& s)
+void GlitchEngine::Declick::process (float& left, float& right, float coeff)
+{
+    left  += offsetLeft;
+    right += offsetRight;
+
+    if (smoothNext)
+    {
+        offsetLeft  += lastLeft - left;
+        offsetRight += lastRight - right;
+        left  = lastLeft;
+        right = lastRight;
+        smoothNext = false;
+    }
+
+    offsetLeft  *= coeff;
+    offsetRight *= coeff;
+    lastLeft  = left;
+    lastRight = right;
+}
+
+void GlitchEngine::renderVoiceFrame (Voice& v, float& left, float& right, const VoiceSettings& s, float mix)
 {
     float outLeft = 0.0f, outRight = 0.0f;
+    float cleanLeft = 0.0f, cleanRight = 0.0f;
+
+    // Reads one source frame, band-limited when it is read faster than the output rate.
+    auto read = [&v] (double position, const dsp::AntiAliasKernel& antiAlias, float& l, float& r)
+    {
+        const auto& audio = v.sample->audio;
+
+        if (antiAlias.taps > 0)
+        {
+            dsp::readFiltered (audio, position, antiAlias, l, r);
+        }
+        else
+        {
+            l = dsp::readInterpolated (audio, 0, position);
+            r = dsp::readInterpolated (audio, juce::jmin (1, audio.getNumChannels() - 1), position);
+        }
+    };
 
     if (v.playing)
     {
-        const auto& audio = v.sample->audio;
-        const int length = audio.getNumSamples();
-        const int numChannels = audio.getNumChannels();
-
         // Stutter: loop the window `repeatsLeft` times, then carry on normally.
         if (v.stuttering && v.playPos >= v.windowLength)
         {
@@ -180,7 +224,7 @@ void GlitchEngine::renderVoiceFrame (Voice& v, float& left, float& right, const 
             {
                 --v.repeatsLeft;
                 v.playPos -= v.windowLength;
-                v.smoothNext = true;   // the loop point is a jump: ease over it
+                v.glitchDeclick.smoothNext = true;   // the loop point is a jump: ease over it
             }
             else
             {
@@ -191,76 +235,78 @@ void GlitchEngine::renderVoiceFrame (Voice& v, float& left, float& right, const 
         if (v.playPos >= v.regionLength)
         {
             v.playing = false;
-            v.smoothNext = true;       // the sample ended: ease out from where it was
+            v.glitchDeclick.smoothNext = true;       // the sample ended: ease out from where it was
         }
-        else
+    }
+
+    if (v.cleanPlaying && v.cleanPos >= v.sample->audio.getNumSamples())
+    {
+        v.cleanPlaying = false;
+        v.cleanDeclick.smoothNext = true;
+    }
+
+    if (v.playing || v.cleanPlaying)
+    {
+        const float amp = (float) v.envelope * v.attack * v.velocityGain;
+
+        if (v.playing)
         {
             // Map the playhead to a source position (reverse plays the file backwards).
             const double absolute = v.regionStart + v.playPos;
-            const double position = v.reverse ? (double) (length - 1) - absolute : absolute;
+            const double position = v.reverse ? (double) (v.sample->audio.getNumSamples() - 1) - absolute : absolute;
 
             // Downsample (sample & hold), then bit-crush. Interpolating first keeps the
             // untouched path clean: with the crush controls at rest it is transparent.
             if (v.holdCounter == 0)
             {
                 float l, r;
-
-                if (v.antiAlias.taps > 0)   // reading faster than the output rate: band-limit first
-                {
-                    dsp::readFiltered (audio, position, v.antiAlias, l, r);
-                }
-                else
-                {
-                    l = dsp::readInterpolated (audio, 0, position);
-                    r = dsp::readInterpolated (audio, juce::jmin (1, numChannels - 1), position);
-                }
-
+                read (position, v.antiAlias, l, r);
                 v.heldLeft  = dsp::crush (l, s.bits);
                 v.heldRight = dsp::crush (r, s.bits);
             }
             v.holdCounter = (v.holdCounter + 1) % juce::jmax (1, s.downsample);
 
-            const float amp = (float) v.envelope * v.attack * v.velocityGain;
             outLeft  = v.heldLeft * amp;
             outRight = v.heldRight * amp;
+            v.playPos += v.increment;
+        }
 
-            v.envelope *= v.envelopeDecay;
-            v.attack    = juce::jmin (1.0f, v.attack + attackStep);
-            v.playPos  += v.increment;
+        if (v.cleanPlaying)
+        {
+            read (v.cleanPos, v.cleanAntiAlias, cleanLeft, cleanRight);
+            cleanLeft  *= amp;
+            cleanRight *= amp;
+            v.cleanPos += v.cleanIncrement;
+        }
 
-            if (v.envelope < envelopeFloor)
-            {
-                v.playing = false;
-                v.smoothNext = true;
-            }
+        v.envelope *= v.envelopeDecay;
+        v.attack    = juce::jmin (1.0f, v.attack + attackStep);
+
+        if (v.envelope < envelopeFloor)
+        {
+            if (v.playing)
+                v.glitchDeclick.smoothNext = true;
+            if (v.cleanPlaying)
+                v.cleanDeclick.smoothNext = true;
+            v.playing = v.cleanPlaying = false;
         }
     }
 
-    // Any jump in the output (loop point, voice steal, sample end) is replaced by a short
-    // exponential glide, so it cannot click. `declick` is the offset still to decay away.
-    outLeft  += v.declickLeft;
-    outRight += v.declickRight;
+    v.glitchDeclick.process (outLeft, outRight, declickCoeff);
+    v.cleanDeclick.process (cleanLeft, cleanRight, declickCoeff);
 
-    if (v.smoothNext)
-    {
-        v.declickLeft  += v.lastLeft - outLeft;
-        v.declickRight += v.lastRight - outRight;
-        outLeft  = v.lastLeft;
-        outRight = v.lastRight;
-        v.smoothNext = false;
-    }
+    left  = outLeft * mix + cleanLeft * (1.0f - mix);
+    right = outRight * mix + cleanRight * (1.0f - mix);
 
-    v.declickLeft  *= declickCoeff;
-    v.declickRight *= declickCoeff;
-    v.lastLeft  = outLeft;
-    v.lastRight = outRight;
+    // The voice is free once everything that can still be heard has ended. With the mix fully glitched and
+    // staying there, the clean signal cannot be heard, so it doesn't hold the voice.
+    const bool cleanAudible = mix < 1.0f || mixSmoother.isSmoothing();
+    const bool glitchDone = ! v.playing && v.glitchDeclick.settled();
+    const bool cleanDone  = ! v.cleanPlaying && v.cleanDeclick.settled();
 
-    if (! v.playing && std::abs (v.declickLeft) < 1.0e-6f && std::abs (v.declickRight) < 1.0e-6f)
+    if (glitchDone && (cleanDone || ! cleanAudible))
     {
         v.active = false;
         releaseVoiceSample (v);
     }
-
-    left = outLeft;
-    right = outRight;
 }

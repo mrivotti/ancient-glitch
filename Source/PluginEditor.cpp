@@ -169,7 +169,12 @@ GlitchDrumPanel::GlitchDrumPanel (GlitchDrumProcessor& p)
                  "CHAOS",
                  accentColour,
                  { { params::id::chaos, "Chaos", accentColour } },
-                 1)
+                 1),
+      mixPage (p.apvts,
+               "MIX",
+               mixColour,
+               { { params::id::mix, "Mix", mixColour } },
+               1)
 {
     setLookAndFeel (&lookAndFeel);
 
@@ -198,6 +203,27 @@ GlitchDrumPanel::GlitchDrumPanel (GlitchDrumProcessor& p)
     clearButton.setColour (juce::TextButton::textColourOffId, glitchColour);
     clearButton.setColour (juce::TextButton::textColourOnId, textColour);
     clearButton.onClick = [this] { removeSlot (selectedSlot); };
+
+    bankLabel.setFont (mono (14.0f));
+    bankLabel.setColour (juce::Label::textColourId, textColour);
+
+    for (auto* b : { &prevBankButton, &nextBankButton, &saveBankButton, &loadBankButton })
+    {
+        b->setColour (juce::TextButton::buttonColourId, boxColour.brighter (0.05f));
+        b->setColour (juce::TextButton::textColourOffId, phosphorColour);
+        b->setWantsKeyboardFocus (false);
+        addAndMakeVisible (b);
+    }
+    addAndMakeVisible (bankLabel);
+
+    prevBankButton.setTooltip ("Previous bank");
+    nextBankButton.setTooltip ("Next bank");
+    saveBankButton.setTooltip ("Save the samples on all the pads to a file");
+    loadBankButton.setTooltip ("Replace all the pads with a saved bank");
+    prevBankButton.onClick = [this] { stepBank (-1); };
+    nextBankButton.onClick = [this] { stepBank (1); };
+    saveBankButton.onClick = [this] { saveBankAs(); };
+    loadBankButton.onClick = [this] { chooseBank(); };
 
     // Themed keyboard, showing only the pad range.
     keyboard.setAvailableRange (GlitchDrumProcessor::baseNote,
@@ -228,7 +254,8 @@ GlitchDrumPanel::GlitchDrumPanel (GlitchDrumProcessor& p)
                      static_cast<juce::Component*> (&loadButton), static_cast<juce::Component*> (&clearButton),
                      static_cast<juce::Component*> (&mainPage),
                      static_cast<juce::Component*> (&stutterPage), static_cast<juce::Component*> (&crushPage),
-                     static_cast<juce::Component*> (&chaosPage), static_cast<juce::Component*> (&keyboard),
+                     static_cast<juce::Component*> (&chaosPage), static_cast<juce::Component*> (&mixPage),
+                     static_cast<juce::Component*> (&keyboard),
                      static_cast<juce::Component*> (&scanlines) })
         addAndMakeVisible (c);
 
@@ -288,6 +315,19 @@ void GlitchDrumPanel::resized()
 
     area.removeFromTop (gap - 4);
 
+    // The bank: previous and next, its name, save and load.
+    auto bankRow = area.removeFromTop (34);
+    prevBankButton.setBounds (bankRow.removeFromLeft (34).reduced (0, 2));
+    bankRow.removeFromLeft (4);
+    nextBankButton.setBounds (bankRow.removeFromLeft (34).reduced (0, 2));
+    bankRow.removeFromLeft (10);
+    loadBankButton.setBounds (bankRow.removeFromRight (130).reduced (0, 2));
+    bankRow.removeFromRight (8);
+    saveBankButton.setBounds (bankRow.removeFromRight (130).reduced (0, 2));
+    bankLabel.setBounds (bankRow.reduced (8, 0));
+
+    area.removeFromTop (gap - 4);
+
     // Sample name and load button.
     auto sampleRow = area.removeFromTop (34);
     loadButton.setBounds (sampleRow.removeFromRight (130).reduced (0, 2));
@@ -298,8 +338,8 @@ void GlitchDrumPanel::resized()
     area.removeFromTop (gap - 4);
 
     // Body: 4x4 pads on the left, waveform on the right.
-    auto body = area.removeFromTop (300);
-    padsBounds = body.removeFromLeft (480);
+    auto body = area.removeFromTop (340);
+    padsBounds = body.removeFromLeft (552);
     body.removeFromLeft (gap);
     waveformBounds = body;
 
@@ -318,16 +358,18 @@ void GlitchDrumPanel::resized()
 
     area.removeFromTop (gap - 4);
 
-    // Four knob panels side by side.
-    auto pages = area.removeFromTop (230);
-    const int pageWidth = (pages.getWidth() - 3 * gap) / 4;
-    mainPage.setBounds (pages.removeFromLeft (pageWidth));
+    // Five knob panels side by side, each as wide as its number of knob columns needs.
+    auto pages = area.removeFromTop (250);
+    const float unit = (float) (pages.getWidth() - 4 * gap) / 9.4f;
+    mainPage.setBounds (pages.removeFromLeft (juce::roundToInt (2.0f * unit)));
     pages.removeFromLeft (gap);
-    stutterPage.setBounds (pages.removeFromLeft (pageWidth));
+    stutterPage.setBounds (pages.removeFromLeft (juce::roundToInt (3.0f * unit)));
     pages.removeFromLeft (gap);
-    crushPage.setBounds (pages.removeFromLeft (pageWidth));
+    crushPage.setBounds (pages.removeFromLeft (juce::roundToInt (2.0f * unit)));
     pages.removeFromLeft (gap);
-    chaosPage.setBounds (pages);
+    chaosPage.setBounds (pages.removeFromLeft (juce::roundToInt (1.2f * unit)));
+    pages.removeFromLeft (gap);
+    mixPage.setBounds (pages);
 
     area.removeFromTop (gap - 4);
     keyboard.setBounds (area);
@@ -366,6 +408,8 @@ void GlitchDrumPanel::timerCallback()
     // A project was loaded, or a background load finished: bring the pads and waveform up to date.
     if (glitchProcessor.getSampleRevision() != lastRevision)
         refreshFromProcessor();
+    else if (glitchProcessor.hasUnsavedBankChanges() != bankShownChanged)
+        showBankName();
 
     for (int i = 0; i < GlitchDrumProcessor::numSlots; ++i)
     {
@@ -404,6 +448,7 @@ void GlitchDrumPanel::chooseSample()
 
 void GlitchDrumPanel::removeSlot (int slot)
 {
+    bankMessage = {};
     glitchProcessor.removeSample (slot);
     refreshFromProcessor();
 }
@@ -442,6 +487,7 @@ void GlitchDrumPanel::selectSlot (int slot)
 
 void GlitchDrumPanel::loadFileIntoSlot (int slot, const juce::File& file)
 {
+    bankMessage = {};
     sampleLabel.setText ("Loading " + file.getFileName() + "...", juce::dontSendNotification);
 
     // Decoding happens off the message thread, so a long mp3 can't freeze the window.
@@ -471,6 +517,155 @@ void GlitchDrumPanel::refreshFromProcessor()
     lastRevision = glitchProcessor.getSampleRevision();
     showSelectedSlot();
     refreshPads();
+    showBankName();
+}
+
+//==============================================================================
+void GlitchDrumPanel::showBankName()
+{
+    const auto file = glitchProcessor.getCurrentBank();
+    bankShownChanged = glitchProcessor.hasUnsavedBankChanges();
+
+    auto text = "BANK: " + (file == juce::File() ? juce::String ("none") : file.getFileNameWithoutExtension());
+
+    if (bankShownChanged)
+        text << " (unsaved changes)";
+
+    bankLabel.setText (bankMessage.isNotEmpty() ? bankMessage : text, juce::dontSendNotification);
+}
+
+// A question with a way out. The answer arrives later, and not at all if the window has been closed.
+void GlitchDrumPanel::ask (const juce::String& title, const juce::String& message, const juce::String& yes,
+                           std::function<void()> proceed)
+{
+    const auto options = juce::MessageBoxOptions()
+                             .withIconType (juce::MessageBoxIconType::QuestionIcon)
+                             .withTitle (title)
+                             .withMessage (message)
+                             .withButton (yes)
+                             .withButton ("Cancel")
+                             .withAssociatedComponent (this);
+
+    messageBox = juce::AlertWindow::showScopedAsync (options,
+        [safe = juce::Component::SafePointer<GlitchDrumPanel> (this), proceed = std::move (proceed)] (int result)
+        {
+            if (safe != nullptr && result == 1)
+                proceed();
+        });
+}
+
+void GlitchDrumPanel::confirmReplacingPads (std::function<void()> proceed)
+{
+    if (! glitchProcessor.hasUnsavedBankChanges())
+    {
+        proceed();
+        return;
+    }
+
+    ask ("Replace the pads?", "The samples on the pads are not saved in a bank. Loading a bank replaces them.",
+         "Replace", std::move (proceed));
+}
+
+void GlitchDrumPanel::saveBankAs()
+{
+    auto start = glitchProcessor.getCurrentBank();
+
+    if (start == juce::File())
+    {
+        GlitchDrumProcessor::banksDirectory().createDirectory();
+        start = GlitchDrumProcessor::banksDirectory().getChildFile (juce::String ("My Bank") + GlitchDrumProcessor::bankExtension);
+    }
+
+    chooser = std::make_unique<juce::FileChooser> ("Save the bank", start,
+                                                   juce::String ("*") + GlitchDrumProcessor::bankExtension);
+
+    chooser->launchAsync (juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles
+                              | juce::FileBrowserComponent::warnAboutOverwriting,
+                          [safe = juce::Component::SafePointer<GlitchDrumPanel> (this)] (const juce::FileChooser& fc)
+                          {
+                              auto file = fc.getResult();
+
+                              if (safe == nullptr || file == juce::File())
+                                  return;
+
+                              if (file.hasFileExtension (GlitchDrumProcessor::bankExtension))
+                              {
+                                  safe->saveBankTo (file);
+                                  return;
+                              }
+
+                              // The extension is added here, so the file chooser has not asked about this name.
+                              file = file.getSiblingFile (file.getFileName() + GlitchDrumProcessor::bankExtension);
+
+                              if (! file.existsAsFile())
+                                  safe->saveBankTo (file);
+                              else
+                                  safe->ask ("Replace the bank?", file.getFileName() + " already exists.", "Replace",
+                                             [panel = safe.getComponent(), file] { panel->saveBankTo (file); });
+                          });
+}
+
+void GlitchDrumPanel::saveBankTo (const juce::File& file)
+{
+    bankMessage = glitchProcessor.saveBank (file) ? juce::String() : "Could not save " + file.getFileName();
+    showBankName();
+}
+
+void GlitchDrumPanel::chooseBank()
+{
+    confirmReplacingPads ([this]
+    {
+        auto start = glitchProcessor.getCurrentBank();
+
+        if (start == juce::File())
+            start = GlitchDrumProcessor::banksDirectory();
+
+        chooser = std::make_unique<juce::FileChooser> ("Load a bank", start,
+                                                       juce::String ("*") + GlitchDrumProcessor::bankExtension);
+
+        chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
+                              [safe = juce::Component::SafePointer<GlitchDrumPanel> (this)] (const juce::FileChooser& fc)
+                              {
+                                  const auto file = fc.getResult();
+
+                                  if (safe != nullptr && file.existsAsFile())
+                                      safe->loadBankFile (file);
+                              });
+    });
+}
+
+void GlitchDrumPanel::stepBank (int direction)
+{
+    if (glitchProcessor.getNeighbourBank (direction) == juce::File())
+    {
+        bankMessage = "No saved banks yet - press SAVE BANK";
+        showBankName();
+        return;
+    }
+
+    confirmReplacingPads ([this, direction]
+    {
+        const auto file = glitchProcessor.getNeighbourBank (direction);
+
+        if (file != juce::File())
+            loadBankFile (file);
+    });
+}
+
+void GlitchDrumPanel::loadBankFile (const juce::File& file)
+{
+    bankMessage = "Loading " + file.getFileNameWithoutExtension() + "...";
+    showBankName();
+
+    glitchProcessor.loadBankAsync (file,
+        [safe = juce::Component::SafePointer<GlitchDrumPanel> (this), file] (bool ok)
+        {
+            if (safe == nullptr)
+                return;
+
+            safe->bankMessage = ok ? juce::String() : "Could not read the bank " + file.getFileName();
+            safe->refreshFromProcessor();
+        });
 }
 
 void GlitchDrumPanel::showSelectedSlot()
