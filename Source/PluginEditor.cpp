@@ -615,8 +615,11 @@ void GlitchDrumPanel::chooseBank()
         chooser = std::make_unique<juce::FileChooser> ("Load a bank", start,
                                                        juce::String ("*") + GlitchDrumProcessor::bankExtension);
 
+        // Made here, not in the capture list: MSVC reads `this` in a nested capture as the outer lambda.
+        const juce::Component::SafePointer<GlitchDrumPanel> panel (this);
+
         chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
-                              [safe = juce::Component::SafePointer<GlitchDrumPanel> (this)] (const juce::FileChooser& fc)
+                              [safe = panel] (const juce::FileChooser& fc)
                               {
                                   const auto file = fc.getResult();
 
