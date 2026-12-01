@@ -22,7 +22,7 @@ The VST3 lands in `build/AncientGlitch_artefacts/Release/VST3/`.
 
 ## Tests
 
-`Tests/RenderTest.cpp` (build target `AncientGlitchTests`) runs the checks. `--snapshot=file.png [--skin=N]` draws the editor offscreen: look at the PNG before committing a layout change. `--dump-wavs=...` renders the website audio examples, and `Tests/run-pluginval.sh` validates the built VST3.
+`Tests/RenderTest.cpp` (build target `AncientGlitchTests`) runs the checks. `--snapshot=file.png [--skin=N]` draws the editor offscreen: look at the PNG before committing a layout change. `--dump-wavs=...` writes test renders for listening, and `Tests/run-pluginval.sh` validates the built VST3.
 
 ## Shared code (three repos)
 
