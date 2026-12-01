@@ -402,6 +402,24 @@ void GlitchDrumProcessor::loadBankAsync (const juce::File& file, std::function<v
     });
 }
 
+void GlitchDrumProcessor::newBank()
+{
+    ++bankRequest;
+    install ({});
+
+    {
+        const juce::ScopedLock lock (bankLock);
+        currentBank = juce::File();
+
+        // Keep only the folder: no bank in it matches, so stepping starts from one end.
+        if (browsedBank != juce::File() && ! browsedBank.isDirectory())
+            browsedBank = browsedBank.getParentDirectory();
+    }
+
+    cleanRevision = bank.getRevision();
+    markProjectChanged();
+}
+
 juce::File GlitchDrumProcessor::getCurrentBank() const
 {
     const juce::ScopedLock lock (bankLock);
@@ -416,7 +434,8 @@ juce::File GlitchDrumProcessor::getNeighbourBank (int direction) const
         from = browsedBank;
     }
 
-    auto folder = from.getParentDirectory();
+    // After a new bank, `from` is the folder itself.
+    auto folder = from.isDirectory() ? from : from.getParentDirectory();
 
     if (from == juce::File() || ! folder.isDirectory())
         folder = banksDirectory();

@@ -75,12 +75,13 @@ private:
     void showSelectedSlot();
     void refreshPads();
 
+    void startNewBank();
     void saveBankAs();
     void saveBankTo (const juce::File&);
     void chooseBank();
     void stepBank (int direction);
     void loadBankFile (const juce::File&);
-    void confirmReplacingPads (std::function<void()> proceed);
+    void confirmReplacingPads (const juce::String& consequence, std::function<void()> proceed);
     void ask (const juce::String& title, const juce::String& message, const juce::String& yes, std::function<void()> proceed);
     void showBankName();
 
@@ -100,7 +101,7 @@ private:
 
     juce::Label bankLabel;
     juce::TextButton prevBankButton { "<" }, nextBankButton { ">" };
-    juce::TextButton saveBankButton { "SAVE BANK" }, loadBankButton { "LOAD BANK" };
+    juce::TextButton newBankButton { "NEW BANK" }, saveBankButton { "SAVE BANK" }, loadBankButton { "LOAD BANK" };
     juce::String bankMessage;   // an error or progress note, shown in place of the bank's name
     bool bankShownChanged = false;
     juce::ScopedMessageBox messageBox;   // closes with the panel
