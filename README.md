@@ -30,10 +30,13 @@ The pad shows its note and file name. The waveform panel shows the selected pad'
 | CRUSH | Bits | Bit-depth reduction (1 to 16) |
 | CRUSH | Rate Div | Sample-and-hold downsampling (1 to 32) |
 | CHAOS | Chaos | Random pitch detune on every hit, up to ±1 octave at full |
+| MIX | Mix | Blends each hit between the clean sample (0%) and the glitched one (100%, the default). Decay, Gain and velocity apply to both |
 
 You can type a value into any knob's readout (double-click it). Units are optional: `-6` in Gain is -6 dB, `1.5 s` or `250` in Decay is 1.5 s or 250 ms, `25` in Start is 25%.
 
-**Presets.** The dropdown in the top right loads one of nine presets: Init, Stutter Kick, Crushed Snare, Reverse Hat, Chaos Tom, Bitrot, Stutter Burst, Pitch Drop and Glitch Clap. Presets only set the glitch controls. They don't change the loaded samples.
+**Presets.** The dropdown in the top right loads one of nine presets: Init, Stutter Kick, Crushed Snare, Reverse Hat, Chaos Tom, Bitrot, Stutter Burst, Pitch Drop and Glitch Clap. Presets only set the knobs, with Mix back at 100%. They don't change the loaded samples.
+
+**Banks.** A bank is the set of samples on the 16 pads, saved to one `.agbank` file with the audio inside. **SAVE BANK** writes one and **LOAD BANK** opens one; the `<` and `>` buttons beside the bank name step through the banks in the same folder, by name (before any is loaded or saved, the plugin's own `Banks` folder in your application data, where saving starts out). Loading a bank replaces all the pads, empty ones included, and asks first if they hold unsaved changes. Banks don't change the knobs: that is what presets do.
 
 **Saving.** A project stores its samples inside it (as lossless FLAC), together with the parameters and selected preset, so it opens on another machine or after you move the original files. Each sample can be at most 60 seconds long. Projects saved by older builds, which only stored file paths, still open: their samples are loaded from those paths, and once saved again they are embedded.
 

@@ -18,6 +18,7 @@ namespace params
         inline constexpr const char* decay      = "decay";
         inline constexpr const char* reverse    = "reverse";
         inline constexpr const char* gain       = "gain";
+        inline constexpr const char* mix        = "mix";
     }
 
     inline constexpr float maxDecayMs = 4000.0f;
@@ -35,6 +36,7 @@ namespace params
         float chaos = 0.0f;       // random pitch detune per hit
         bool reverse = false;
         float gain = 0.8f;
+        float mix = 1.0f;         // 0 = the clean sample, 1 = fully glitched
     };
 
     juce::AudioProcessorValueTreeState::ParameterLayout createLayout();

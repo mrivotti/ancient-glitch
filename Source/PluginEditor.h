@@ -51,7 +51,7 @@ public:
     explicit GlitchDrumPanel (GlitchDrumProcessor&);
     ~GlitchDrumPanel() override;
 
-    static constexpr int designWidth = 1040, designHeight = 760;
+    static constexpr int designWidth = 1200, designHeight = 840;
 
     std::function<void (int skin)> onSkinChosen;   // the skin picker was used
     std::function<void (int size)> onFontSizeChosen;   // the font size was changed
@@ -75,6 +75,15 @@ private:
     void showSelectedSlot();
     void refreshPads();
 
+    void saveBankAs();
+    void saveBankTo (const juce::File&);
+    void chooseBank();
+    void stepBank (int direction);
+    void loadBankFile (const juce::File&);
+    void confirmReplacingPads (std::function<void()> proceed);
+    void ask (const juce::String& title, const juce::String& message, const juce::String& yes, std::function<void()> proceed);
+    void showBankName();
+
     GlitchDrumProcessor& glitchProcessor;
 
     // Declared early so it outlives every component that uses it.
@@ -89,11 +98,18 @@ private:
     juce::TextButton loadButton { "LOAD" };
     juce::TextButton clearButton { "CLEAR" };
 
+    juce::Label bankLabel;
+    juce::TextButton prevBankButton { "<" }, nextBankButton { ">" };
+    juce::TextButton saveBankButton { "SAVE BANK" }, loadBankButton { "LOAD BANK" };
+    juce::String bankMessage;   // an error or progress note, shown in place of the bank's name
+    bool bankShownChanged = false;
+    juce::ScopedMessageBox messageBox;   // closes with the panel
+
     std::vector<std::unique_ptr<SamplePad>> pads;
     std::array<uint32_t, GlitchDrumProcessor::numSlots> lastHitCounts {};
     std::array<float, GlitchDrumProcessor::numSlots> padFlash {};
 
-    ui::KnobPage mainPage, stutterPage, crushPage, chaosPage;
+    ui::KnobPage mainPage, stutterPage, crushPage, chaosPage, mixPage;
     juce::MidiKeyboardComponent keyboard { glitchProcessor.keyboardState, juce::MidiKeyboardComponent::horizontalKeyboard };
     ui::ScanlineOverlay scanlines;   // on top of everything
 
