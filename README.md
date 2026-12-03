@@ -1,6 +1,12 @@
 # Ancient Glitch
 
+**Ancient plugins:** [Ancient Synth](https://github.com/mrivotti/ancient-synth) · [Ancient FX](https://github.com/mrivotti/ancient-fx) · [Ancient Glitch](https://github.com/mrivotti/ancient-glitch)
+
+Improvements and new presets are more than welcome: open an issue or a pull request.
+
 A glitch drum sampler plugin (VST3, AU and Standalone) built with JUCE. Load a sample on each of 16 pads, play them from MIDI, and mangle them with stutter, pitch, bitcrush, reverse and chaos.
+
+![The Ancient Glitch window](docs/screenshot.png)
 
 ## Using it
 
